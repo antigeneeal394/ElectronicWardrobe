@@ -23,6 +23,7 @@ const STORE_CONFIG: relationalStore.StoreConfig = {
   name: 'electronic_wardrobe_v1.db',
   securityLevel: relationalStore.SecurityLevel.S1
 };
+const SNAPSHOT_DB_NAME: string = 'electronic_wardrobe_v1_backup.db';
 
 const CREATE_CLOTHING_TABLE_SQL: string = `
   CREATE TABLE IF NOT EXISTS clothing_items (
@@ -103,6 +104,15 @@ export class WardrobeDatabase {
     if (this.store !== null) {
       return;
     }
+    await this.openStore(context);
+  }
+
+  async reinit(context: common.Context): Promise<void> {
+    this.store = null;
+    await this.openStore(context);
+  }
+
+  private async openStore(context: common.Context): Promise<void> {
     try {
       const rdbStore: relationalStore.RdbStore = await relationalStore.getRdbStore(context, STORE_CONFIG);
       await rdbStore.executeSql(CREATE_CLOTHING_TABLE_SQL);
@@ -116,6 +126,55 @@ export class WardrobeDatabase {
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'init RDB failed, falling back to memory store: %{public}s', error.message);
+    }
+  }
+
+  /**
+   * 手机克隆 / 系统云备份前落盘：
+   * 1) 执行 SQLite WAL checkpoint 将未合并日志刷入主库
+   * 2) 生成一致性单文件数据库快照，确保跨机迁移不丢数据
+   */
+  async prepareForSystemBackup(): Promise<boolean> {
+    if (this.store === null) {
+      return false;
+    }
+    try {
+      await this.store.executeSql('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'wal_checkpoint warning: %{public}s', error.message);
+    }
+    try {
+      await this.store.backup(SNAPSHOT_DB_NAME);
+      hilog.info(DOMAIN, TAG, 'RDB backup snapshot generated: %{public}s', SNAPSHOT_DB_NAME);
+      return true;
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'RDB backup snapshot warning: %{public}s', error.message);
+      return false;
+    }
+  }
+
+  /**
+   * 换机恢复异常兜底：从一致性数据库快照还原主库并补齐表结构迁移
+   */
+  async tryRestoreFromSnapshot(): Promise<boolean> {
+    if (this.store === null) {
+      return false;
+    }
+    try {
+      await this.store.restore(SNAPSHOT_DB_NAME);
+      await this.store.executeSql(CREATE_CLOTHING_TABLE_SQL);
+      await this.store.executeSql(CREATE_OUTFITS_TABLE_SQL);
+      await this.store.executeSql(CREATE_WEATHER_CACHE_TABLE_SQL);
+      await this.tryAddColumn(this.store, 'ALTER TABLE clothing_items ADD COLUMN raw_image_path TEXT NOT NULL DEFAULT ""');
+      await this.tryAddColumn(this.store, 'ALTER TABLE clothing_items ADD COLUMN is_cutout INTEGER NOT NULL DEFAULT 0');
+      hilog.info(DOMAIN, TAG, 'RDB restored from snapshot successfully.');
+      return true;
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'tryRestoreFromSnapshot skipped/failed: %{public}s', error.message);
+      return false;
     }
   }
 

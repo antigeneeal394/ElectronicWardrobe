@@ -179,12 +179,19 @@ export class ImageStorageService {
    * 将衣柜离线 JSON 备份写入应用沙箱备份目录
    */
   writeBackupFile(jsonContent: string): string {
-    if (this.filesDir.length === 0) {
+    return this.writeNamedBackupFile('wardrobe_backup.json', jsonContent);
+  }
+
+  /**
+   * 将指定名称的备份或系统快照清单写入应用沙箱 backups 目录
+   */
+  writeNamedBackupFile(fileName: string, jsonContent: string): string {
+    if (this.filesDir.length === 0 || fileName.length === 0 || fileName.includes('..') || fileName.includes('/')) {
       return '';
     }
     const backupDir: string = `${this.filesDir}/${BACKUP_SUBDIR}`;
     this.ensureDirExists(backupDir);
-    const fullPath: string = `${backupDir}/wardrobe_backup.json`;
+    const fullPath: string = `${backupDir}/${fileName}`;
     let file: fileIo.File | null = null;
     try {
       file = fileIo.openSync(
@@ -195,7 +202,7 @@ export class ImageStorageService {
       return fullPath;
     } catch (err) {
       const error: BusinessError = err as BusinessError;
-      hilog.error(DOMAIN, TAG, 'writeBackupFile failed: %{public}s', error.message);
+      hilog.error(DOMAIN, TAG, 'writeNamedBackupFile failed: %{public}s', error.message);
       return '';
     } finally {
       if (file !== null) {
@@ -209,10 +216,14 @@ export class ImageStorageService {
   }
 
   readBackupFile(): string {
-    if (this.filesDir.length === 0) {
+    return this.readNamedBackupFile('wardrobe_backup.json');
+  }
+
+  readNamedBackupFile(fileName: string): string {
+    if (this.filesDir.length === 0 || fileName.length === 0 || fileName.includes('..') || fileName.includes('/')) {
       return '';
     }
-    const fullPath: string = `${this.filesDir}/${BACKUP_SUBDIR}/wardrobe_backup.json`;
+    const fullPath: string = `${this.filesDir}/${BACKUP_SUBDIR}/${fileName}`;
     try {
       if (!fileIo.accessSync(fullPath)) {
         return '';
@@ -220,7 +231,7 @@ export class ImageStorageService {
       return fileIo.readTextSync(fullPath);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
-      hilog.error(DOMAIN, TAG, 'readBackupFile failed: %{public}s', error.message);
+      hilog.error(DOMAIN, TAG, 'readNamedBackupFile failed: %{public}s', error.message);
       return '';
     }
   }

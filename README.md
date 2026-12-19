@@ -22,12 +22,17 @@
 - **多目标推荐算法**：综合保暖精准度（55 分）、风雨与大温差叠穿防护（20 分）、色彩和谐度（15 分）、收藏与新鲜度（10 分）输出多样化 Top-4 方案，并提供清晰中文推荐理由与一键「🪞 去试衣镜搭配」入口。
 - **未来 7 天离线预报预演**：点击未来任意一天即可切换该日气候并预演穿搭方案。
 
-### 4. 全链路离线使用设计
+### 4. 全链路离线使用与鸿蒙原生换机 / 云备份设计
 - **全量本地存储**：衣物目录（含抠图/原图路径与自动 SQLite 列迁移）、穿搭方案与 7 天天气缓存全部持久化于本地 SQLite（`@kit.ArkData` `relationalStore`），真人头像配置与偏好持久化于 `preferences`，所有抠图均在端侧离线完成，照片永不上传云端。
+- **鸿蒙原生换机克隆与系统整机云备份（`BackupExtensionAbility`）**：
+  - 通过 `backup_config.json` 显式声明 `database/`、`files/`、`preferences/` 与 `haps/*/files/` 备份范围，自动覆盖 SQLite 衣柜与穿搭库、衣物原图与透明抠图、真人抠脸头像、温感与离线偏好设置。
+  - `EntryBackupAbility.onBackupEx` 在系统打包前自动执行 SQLite `PRAGMA wal_checkpoint(TRUNCATE)`、生成一致性单文件 RDB 快照并写入 Schema v3 全量 JSON 兜底清单。
+  - `EntryBackupAbility.onRestoreEx` 在手机克隆或系统云端恢复后自动执行表结构迁移、快照/清单双重兜底恢复、跨机沙箱路径规整与断图自愈（抠图缺失自动降级原图或矢量色卡），并阻止新机首次启动用示例数据覆盖已恢复的个人衣柜。
+  - 在「穿搭与离线」页提供「手机克隆与系统云备份」状态看板，实时展示最近系统备份/恢复记录，并支持一键「立即落盘换机 / 云备份快照」。
 - **三层离线天气回退**：
   1. **离线 7 天预报自动对齐**：有网时从免 Key 的 Open-Meteo 获取实时+未来 7 天天气并写入 SQLite；之后断网数日仍可自动匹配当天预报。
   2. **离线调温与 6 大气候情景模拟**：完全无网也可通过温度/温差/风速滑块与天气图标手动设定气候，实时获取推荐。
-  3. **纯离线运行开关**：在「穿搭与离线」页一键开启后，应用完全禁止任何网络请求；同时内置 34 城离线坐标库及本地 JSON 备份/恢复（v2 向下兼容 v1）。
+  3. **纯离线运行开关**：在「穿搭与离线」页一键开启后，应用完全禁止任何网络请求；同时内置 34 城离线坐标库及本地 JSON 备份/恢复（支持 Schema v3 系统清单并向下兼容 v1/v2）。
 
 ## 保温度参考刻度
 
@@ -49,13 +54,14 @@ ElectronicWardrobe/
 └── entry/
     └── src/
         ├── main/
-        │   ├── module.json5           # 权限（网络/网络状态/可选粗定位）与入口 Ability
-        │   ├── resources/             # 中英文字符串、配色、启动图与路由配置
+        │   ├── module.json5           # 权限（网络/网络状态/可选粗定位）、EntryAbility 与 EntryBackupAbility
+        │   ├── resources/             # 中英文字符串、配色、启动图、路由配置与 backup_config.json
         │   └── ets/
         │       ├── entryability/      # EntryAbility 生命周期与状态栏沉浸配置
+        │       ├── entrybackupability/# EntryBackupAbility（手机克隆 + 系统整机云备份 onBackupEx/onRestoreEx）
         │       ├── model/             # ClothingModels / OutfitModels / WeatherModels / AvatarModels
         │       ├── engine/            # WarmthCalculator / OutfitRecommender / CutoutProcessor
-        │       ├── data/              # WardrobeDatabase(SQLite) / PreferencesManager / SeedData / Serializer
+        │       ├── data/              # WardrobeDatabase(SQLite) / PreferencesManager / BackupMigrationHelper / SeedData / Serializer
         │       ├── service/           # CutoutService / ImageStorageService / WeatherService / WeatherParser
         │       ├── components/        # VirtualTryOnStage / AvatarStudioSheet / GarmentVisualCard / AddEditClothingSheet / ClothingPickerSheet / WeatherControlsSheet
         │       ├── views/             # RecommendView / OutfitBuilderView / WardrobeView / OutfitsAndSettingsView

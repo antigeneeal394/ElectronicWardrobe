@@ -5,6 +5,7 @@ import { ThermalPreference } from '../model/WeatherModels';
 import { UserAvatarProfile } from '../model/AvatarModels';
 import { resolveSelectionItems } from '../engine/OutfitRecommender';
 import { ImageStorageService } from '../service/ImageStorageService';
+import { formatSyncTimestamp, SystemSyncMeta } from '../data/BackupMigrationHelper';
 
 interface ThermalPrefOption {
   pref: ThermalPreference;
@@ -18,8 +19,15 @@ const THERMAL_PREF_OPTIONS: ThermalPrefOption[] = [
   { pref: ThermalPreference.FEEL_WARM, title: '偏怕热', desc: '目标保暖 -2.0' }
 ];
 
+const SYSTEM_BACKUP_SCOPES: string[] = [
+  '✓ SQLite 衣柜与穿搭',
+  '✓ 衣物原图与透明抠图',
+  '✓ 真人抠脸头像',
+  '✓ 温感与离线偏好'
+];
+
 /**
- * Tab 4：已保存穿搭库 + 真人头像抠图管理 + 离线设置与本地数据管理页
+ * Tab 4：已保存穿搭库 + 真人头像抠图管理 + 离线设置与原生换机/云备份管理页
  */
 @Component
 export struct OutfitsAndSettingsView {
@@ -31,6 +39,8 @@ export struct OutfitsAndSettingsView {
   @Prop cachedWeatherCities: number = 0;
   @Prop avatarProfile: UserAvatarProfile = new UserAvatarProfile();
   @Prop isBatchCutting: boolean = false;
+  @Prop systemSyncMeta: SystemSyncMeta = new SystemSyncMeta();
+  @Prop isPreparingSystemBackup: boolean = false;
 
   onLoadOutfitToBuilder: (selection: OutfitSelection) => void = () => {};
   onWearSavedOutfit: (outfit: SavedOutfit) => void = () => {};
@@ -39,6 +49,7 @@ export struct OutfitsAndSettingsView {
   onChangeThermalPreference: (pref: ThermalPreference) => void = () => {};
   onOpenAvatarStudio: () => void = () => {};
   onBatchCutoutPhotos: () => void = () => {};
+  onPrepareSystemBackup: () => void = () => {};
   onExportOfflineBackup: () => void = () => {};
   onImportOfflineBackup: () => void = () => {};
   onSeedDemoData: () => void = () => {};
@@ -317,7 +328,7 @@ export struct OutfitsAndSettingsView {
                 .backgroundColor(this.thermalPreference === opt.pref ? '#C86D51' : '#F6F4EF')
                 .borderRadius(12)
                 .onClick(() => this.onChangeThermalPreference(opt.pref))
-              }, (opt: ThermalPrefOption) => opt.pref)
+              }, (opt: ThermalPrefOption) => `${opt.pref}_${this.thermalPreference === opt.pref ? 1 : 0}`)
             }
             .width('100%')
           }
@@ -328,7 +339,119 @@ export struct OutfitsAndSettingsView {
         .borderRadius(18)
         .border({ width: 1, color: '#ECE7DF' })
 
-        // 3. 本地离线数据管理与诊断
+        // 3. 鸿蒙原生手机克隆与系统整机云备份状态卡片
+        Column({ space: 12 }) {
+          Row() {
+            Text('手机克隆与系统云备份')
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#1F1D1A')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .margin({ right: 8 })
+            Text('已接入系统备份')
+              .fontSize(11)
+              .fontColor('#2B7A67')
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor('#E6F5F0')
+              .borderRadius(10)
+              .flexShrink(0)
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.SpaceBetween)
+          .alignItems(VerticalAlign.Center)
+
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(SYSTEM_BACKUP_SCOPES, (scope: string) => {
+              Text(scope)
+                .fontSize(11)
+                .fontColor('#3F5D54')
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .margin({ right: 6, bottom: 6 })
+                .backgroundColor('#F2F7F5')
+                .borderRadius(8)
+            }, (scope: string) => scope)
+          }
+          .width('100%')
+
+          Column({ space: 6 }) {
+            Row() {
+              Text('最近系统快照 / 备份')
+                .fontSize(11)
+                .fontColor('#7D7870')
+              Text(formatSyncTimestamp(this.systemSyncMeta.lastSystemBackupAt))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#1F1D1A')
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.SpaceBetween)
+
+            if (this.systemSyncMeta.lastBackupSummary.length > 0) {
+              Text(this.systemSyncMeta.lastBackupSummary)
+                .fontSize(10)
+                .fontColor('#6E6A63')
+                .lineHeight(15)
+                .width('100%')
+            }
+
+            Divider().color('#EFEAE0')
+
+            Row() {
+              Text('最近换机 / 云端恢复')
+                .fontSize(11)
+                .fontColor('#7D7870')
+              Text(formatSyncTimestamp(this.systemSyncMeta.lastSystemRestoreAt))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#1F1D1A')
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.SpaceBetween)
+
+            if (this.systemSyncMeta.lastRestoreSummary.length > 0) {
+              Text(this.systemSyncMeta.lastRestoreSourceVersion.length > 0
+                ? `${this.systemSyncMeta.lastRestoreSummary} · 来源 v${this.systemSyncMeta.lastRestoreSourceVersion}`
+                : this.systemSyncMeta.lastRestoreSummary)
+                .fontSize(10)
+                .fontColor('#2B7A67')
+                .lineHeight(15)
+                .width('100%')
+            }
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor('#FAF8F4')
+          .borderRadius(12)
+
+          Button(
+            this.isPreparingSystemBackup ? '正在落盘校验快照...' : '☁️ 立即落盘换机 / 云备份快照',
+            { type: ButtonType.Normal }
+          )
+            .width('100%')
+            .height(40)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor('#2B7A67')
+            .borderRadius(12)
+            .enabled(!this.isPreparingSystemBackup)
+            .onClick(() => this.onPrepareSystemBackup())
+
+          Text('使用华为「手机克隆」或「设置 → 云空间整机备份」时，系统将自动调用 BackupExtensionAbility 同步 SQLite、衣物抠图与真人头像，并在新机自动校验修复图片路径。')
+            .fontSize(11)
+            .fontColor('#7D7870')
+            .lineHeight(16)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(16)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(18)
+        .border({ width: 1, color: '#ECE7DF' })
+
+        // 4. 本地离线数据管理与诊断
         Column({ space: 12 }) {
           Row() {
             Text('本地离线数据库状态')

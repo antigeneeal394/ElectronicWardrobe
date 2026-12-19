@@ -4,6 +4,11 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CityPreset, OFFLINE_CITY_CATALOG, ThermalPreference } from '../model/WeatherModels';
 import { deserializeAvatarProfile, serializeAvatarProfile, UserAvatarProfile } from '../model/AvatarModels';
+import {
+  deserializeSystemSyncMeta,
+  serializeSystemSyncMeta,
+  SystemSyncMeta
+} from './BackupMigrationHelper';
 
 const DOMAIN: number = 0x1003;
 const TAG: string = 'PreferencesManager';
@@ -17,6 +22,7 @@ const KEY_CITY_LON: string = 'selected_city_lon';
 const KEY_SEEDED_DEMO: string = 'has_seeded_demo';
 const KEY_MANUAL_WEATHER: string = 'manual_weather_json';
 const KEY_AVATAR_PROFILE: string = 'user_avatar_profile_json';
+const KEY_SYSTEM_SYNC_META: string = 'system_sync_meta_json';
 
 export class UserSettings {
   offlineOnlyMode: boolean = false;
@@ -26,6 +32,7 @@ export class UserSettings {
   cityLongitude: number = 116.4074;
   hasSeededDemo: boolean = false;
   avatarProfile: UserAvatarProfile = new UserAvatarProfile();
+  systemSyncMeta: SystemSyncMeta = new SystemSyncMeta();
 
   toCityPreset(): CityPreset {
     return {
@@ -52,6 +59,20 @@ export class PreferencesManager {
     if (this.prefs !== null) {
       return;
     }
+    await this.openPreferences(context);
+  }
+
+  async reinit(context: common.Context): Promise<void> {
+    try {
+      await preferences.removePreferencesFromCache(context, PREFS_NAME);
+    } catch (_err) {
+      // ignore cache eviction warnings
+    }
+    this.prefs = null;
+    await this.openPreferences(context);
+  }
+
+  private async openPreferences(context: common.Context): Promise<void> {
     try {
       this.prefs = await preferences.getPreferences(context, PREFS_NAME);
     } catch (err) {
@@ -92,6 +113,9 @@ export class PreferencesManager {
 
       const avatarVal: preferences.ValueType = await this.prefs.get(KEY_AVATAR_PROFILE, '');
       settings.avatarProfile = deserializeAvatarProfile(avatarVal as string);
+
+      const syncMetaVal: preferences.ValueType = await this.prefs.get(KEY_SYSTEM_SYNC_META, '');
+      settings.systemSyncMeta = deserializeSystemSyncMeta(syncMetaVal as string);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'loadSettings warning: %{public}s', error.message);
@@ -190,6 +214,31 @@ export class PreferencesManager {
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'saveAvatarProfile warning: %{public}s', error.message);
+    }
+  }
+
+  async saveSystemSyncMeta(meta: SystemSyncMeta): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    try {
+      await this.prefs.put(KEY_SYSTEM_SYNC_META, serializeSystemSyncMeta(meta));
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'saveSystemSyncMeta warning: %{public}s', error.message);
+    }
+  }
+
+  async flushNow(): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    try {
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'flushNow warning: %{public}s', error.message);
     }
   }
 }

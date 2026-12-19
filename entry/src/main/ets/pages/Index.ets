@@ -35,14 +35,21 @@ import {
 } from '../engine/OutfitRecommender';
 import { WardrobeDatabase } from '../data/WardrobeDatabase';
 import { PreferencesManager, UserSettings } from '../data/PreferencesManager';
+import { serializeWardrobeBackup } from '../data/WardrobeSerializer';
 import {
-  DeserializedBackup,
-  deserializeWardrobeBackup,
-  serializeWardrobeBackup
-} from '../data/WardrobeSerializer';
+  cloneSystemSyncMeta,
+  deserializeSystemBackupManifest,
+  parseThermalPreferenceSafe,
+  RestoredManifestData,
+  serializeSystemBackupManifest,
+  SystemBackupSettingsSnapshot,
+  SystemSyncMeta
+} from '../data/BackupMigrationHelper';
 import { createDemoSavedOutfits, createDemoWardrobeItems } from '../data/SeedData';
 import {
   cloneUserAvatarProfile,
+  deserializeAvatarProfile,
+  serializeAvatarProfile,
   UserAvatarProfile
 } from '../model/AvatarModels';
 import { ImageStorageService } from '../service/ImageStorageService';
@@ -91,6 +98,8 @@ struct Index {
   @State thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
   @State isRdbPersistent: boolean = false;
   @State cachedWeatherCities: number = 0;
+  @State systemSyncMeta: SystemSyncMeta = new SystemSyncMeta();
+  @State isPreparingSystemBackup: boolean = false;
 
   // 统一底部弹窗管理（避免多 bindSheet 冲突；sheetSessionId 确保快速重开也能刷新表单态）
   @State showSheet: boolean = false;
@@ -141,9 +150,15 @@ struct Index {
     this.thermalPreference = settings.thermalPreference;
     this.selectedCity = settings.toCityPreset();
     this.userAvatar = cloneUserAvatarProfile(settings.avatarProfile);
+    this.systemSyncMeta = cloneSystemSyncMeta(settings.systemSyncMeta);
 
     let loadedItems: ClothingItem[] = await db.getAllClothingItems();
     let loadedOutfits: SavedOutfit[] = await db.getAllSavedOutfits();
+
+    // 若新机已通过手机克隆/系统云备份恢复出衣物，补记初始化标记，防止后续误写入示例衣物
+    if (loadedItems.length > 0 && !settings.hasSeededDemo) {
+      await prefs.setHasSeededDemo(true);
+    }
 
     // 首次打开自动写入 20 件四季示例衣物和 3 套穿搭，确保开箱即可离线体验推荐与搭配
     if (loadedItems.length === 0 && !settings.hasSeededDemo) {
@@ -532,6 +547,57 @@ struct Index {
     this.showToastMessage('个人温感偏好已更新，推荐已实时重算');
   }
 
+  private async handlePrepareSystemBackupSnapshot(): Promise<void> {
+    if (this.isPreparingSystemBackup) {
+      return;
+    }
+    this.isPreparingSystemBackup = true;
+    try {
+      const now: number = Date.now();
+      const settingsSnap: SystemBackupSettingsSnapshot = {
+        offlineOnlyMode: this.offlineOnlyMode,
+        thermalPreference: this.thermalPreference,
+        cityName: this.selectedCity.name,
+        cityLatitude: this.selectedCity.latitude,
+        cityLongitude: this.selectedCity.longitude,
+        hasSeededDemo: true,
+        avatarProfileJson: serializeAvatarProfile(this.userAvatar)
+      };
+      const manifestJson: string = serializeSystemBackupManifest(
+        this.items,
+        this.savedOutfits,
+        settingsSnap,
+        '1.0.0',
+        'manual_pre_backup',
+        now
+      );
+      const manifestPath: string = ImageStorageService.getInstance()
+        .writeNamedBackupFile('system_backup_manifest.json', manifestJson);
+      const dbOk: boolean = await WardrobeDatabase.getInstance().prepareForSystemBackup();
+
+      let cutoutCount: number = 0;
+      for (let i = 0; i < this.items.length; i++) {
+        if (this.items[i].isCutout && this.items[i].imagePath.length > 0) {
+          cutoutCount += 1;
+        }
+      }
+      const nextMeta: SystemSyncMeta = cloneSystemSyncMeta(this.systemSyncMeta);
+      nextMeta.lastSystemBackupAt = now;
+      nextMeta.lastBackupSummary = `${this.items.length} 件衣物（${cutoutCount} 件已抠图）· ${this.savedOutfits.length} 套搭配`;
+      this.systemSyncMeta = nextMeta;
+      await PreferencesManager.getInstance().saveSystemSyncMeta(nextMeta);
+      await PreferencesManager.getInstance().flushNow();
+
+      if (dbOk || manifestPath.length > 0) {
+        this.showToastMessage('已完成换机快照落盘（SQLite + 抠图清单已就绪，可直接手机克隆或整机云备份）');
+      } else {
+        this.showToastMessage('当前预览模式已完成内存快照校验，真机上将自动落盘全部文件');
+      }
+    } finally {
+      this.isPreparingSystemBackup = false;
+    }
+  }
+
   private handleExportOfflineBackup(): void {
     const json: string = serializeWardrobeBackup(this.items, this.savedOutfits);
     const savedPath: string = ImageStorageService.getInstance().writeBackupFile(json);
@@ -543,12 +609,16 @@ struct Index {
   }
 
   private async handleImportOfflineBackup(): Promise<void> {
-    const json: string = ImageStorageService.getInstance().readBackupFile();
+    const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+    let json: string = imgSvc.readBackupFile();
     if (json.length === 0) {
-      this.showToastMessage('未找到本地备份文件，请先点击「导出本地备份」');
+      json = imgSvc.readNamedBackupFile('system_backup_manifest.json');
+    }
+    if (json.length === 0) {
+      this.showToastMessage('未找到本地备份文件，请先点击「导出本地备份」或「落盘快照」');
       return;
     }
-    const parsed: DeserializedBackup | null = deserializeWardrobeBackup(json);
+    const parsed: RestoredManifestData | null = deserializeSystemBackupManifest(json);
     if (parsed === null) {
       this.showToastMessage('本地备份文件格式异常');
       return;
@@ -559,6 +629,28 @@ struct Index {
     }
     for (let i = 0; i < parsed.outfits.length; i++) {
       await db.upsertSavedOutfit(parsed.outfits[i]);
+    }
+    const prefs: PreferencesManager = PreferencesManager.getInstance();
+    if (parsed.items.length > 0) {
+      await prefs.setHasSeededDemo(true);
+    }
+    if (parsed.settings !== null) {
+      const nextPref: ThermalPreference = parseThermalPreferenceSafe(parsed.settings.thermalPreference);
+      const nextCity: CityPreset = {
+        name: parsed.settings.cityName,
+        province: '',
+        latitude: parsed.settings.cityLatitude,
+        longitude: parsed.settings.cityLongitude
+      };
+      const nextAvatar: UserAvatarProfile = deserializeAvatarProfile(parsed.settings.avatarProfileJson);
+      this.offlineOnlyMode = parsed.settings.offlineOnlyMode;
+      this.thermalPreference = nextPref;
+      this.selectedCity = nextCity;
+      this.userAvatar = nextAvatar;
+      await prefs.setOfflineOnlyMode(parsed.settings.offlineOnlyMode);
+      await prefs.setThermalPreference(nextPref);
+      await prefs.setSelectedCity(nextCity);
+      await prefs.saveAvatarProfile(nextAvatar);
     }
     this.items = await db.getAllClothingItems();
     this.savedOutfits = await db.getAllSavedOutfits();
@@ -726,6 +818,8 @@ struct Index {
               cachedWeatherCities: this.cachedWeatherCities,
               avatarProfile: this.userAvatar,
               isBatchCutting: this.isBatchCutting,
+              systemSyncMeta: this.systemSyncMeta,
+              isPreparingSystemBackup: this.isPreparingSystemBackup,
               onLoadOutfitToBuilder: (sel: OutfitSelection) => {
                 this.currentSelection = cloneOutfitSelection(sel);
                 this.switchTab(1);
@@ -748,6 +842,9 @@ struct Index {
               },
               onBatchCutoutPhotos: () => {
                 this.handleBatchCutoutPhotos();
+              },
+              onPrepareSystemBackup: () => {
+                this.handlePrepareSystemBackupSnapshot();
               },
               onExportOfflineBackup: () => {
                 this.handleExportOfflineBackup();

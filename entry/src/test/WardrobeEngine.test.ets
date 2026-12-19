@@ -56,6 +56,21 @@ import {
   removeSolidBackgroundRgba,
   translateCropRectToSubImage
 } from '../main/ets/engine/CutoutProcessor';
+import {
+  AvatarRepairOutcome,
+  deserializeSystemBackupManifest,
+  deserializeSystemSyncMeta,
+  formatSyncTimestamp,
+  ItemRepairOutcome,
+  normalizeSandboxRelativePath,
+  repairRestoredAvatarProfile,
+  repairRestoredClothingItem,
+  RestoredManifestData,
+  serializeSystemBackupManifest,
+  serializeSystemSyncMeta,
+  SystemBackupSettingsSnapshot,
+  SystemSyncMeta
+} from '../main/ets/data/BackupMigrationHelper';
 
 export default function wardrobeEngineTest(): void {
   describe('WardrobeThermalAndOfflineEngineTest', () => {
@@ -240,6 +255,80 @@ export default function wardrobeEngineTest(): void {
       expect(faceBuf[(Math.floor(h / 2) * w + Math.floor(w / 2)) * 4 + 3]).assertEqual(255);
       const tight: PixelRect = computeOpaqueBoundingBox(faceBuf, w, h, 16, 0.02);
       expect(tight.width).assertEqual(headBounds.width);
+    });
+
+    it('normalizes_paths_repairs_restored_items_and_roundtrips_system_backup_manifest', 0, () => {
+      expect(normalizeSandboxRelativePath('/data/storage/el2/base/haps/entry/files/clothing_images/cut_1.png'))
+        .assertEqual('clothing_images/cut_1.png');
+      expect(normalizeSandboxRelativePath('file://docs/avatar/face_9.png')).assertEqual('avatar/face_9.png');
+      expect(normalizeSandboxRelativePath('../etc/passwd')).assertEqual('');
+
+      const items: ClothingItem[] = createDemoWardrobeItems();
+      const outfits = createDemoSavedOutfits(items);
+
+      // Cutout missing -> falls back cleanly to raw photo with isCutout = false
+      const itemA: ClothingItem = items[0].clone();
+      itemA.imagePath = '/data/storage/el2/base/haps/entry/files/clothing_images/cut_missing.png';
+      itemA.rawImagePath = '/data/storage/el2/base/haps/entry/files/clothing_images/raw_ok.jpg';
+      itemA.isCutout = true;
+      const repA: ItemRepairOutcome = repairRestoredClothingItem(itemA, (p: string) => p === 'clothing_images/raw_ok.jpg');
+      expect(repA.modified).assertTrue();
+      expect(repA.fallbackToRaw).assertTrue();
+      expect(repA.item.imagePath).assertEqual('clothing_images/raw_ok.jpg');
+      expect(repA.item.isCutout).assertFalse();
+
+      // Both missing -> clears image path to fall back to vector color card
+      const itemB: ClothingItem = items[1].clone();
+      itemB.imagePath = 'clothing_images/missing.png';
+      itemB.rawImagePath = 'clothing_images/missing_raw.jpg';
+      itemB.isCutout = true;
+      const repB: ItemRepairOutcome = repairRestoredClothingItem(itemB, (_p: string) => false);
+      expect(repB.clearedMissingImage).assertTrue();
+      expect(repB.item.imagePath).assertEqual('');
+      expect(repB.item.isCutout).assertFalse();
+
+      // Avatar missing face cutout -> clears face path while preserving bodyStyle & backdrop
+      const avatar = new UserAvatarProfile();
+      avatar.faceCutoutPath = '/data/storage/el2/base/files/avatar/face_gone.png';
+      avatar.bodyStyle = BodyStyle.TALL;
+      avatar.backdrop = StageBackdrop.SOFT_SAGE;
+      const avatarRep: AvatarRepairOutcome = repairRestoredAvatarProfile(avatar, (_p: string) => false);
+      expect(avatarRep.clearedMissingFace).assertTrue();
+      expect(avatarRep.profile.faceCutoutPath).assertEqual('');
+      expect(avatarRep.profile.bodyStyle).assertEqual(BodyStyle.TALL);
+      expect(avatarRep.profile.backdrop).assertEqual(StageBackdrop.SOFT_SAGE);
+
+      // Schema v3 manifest round-trip
+      const snap: SystemBackupSettingsSnapshot = {
+        offlineOnlyMode: true,
+        thermalPreference: ThermalPreference.FEEL_COLD,
+        cityName: '上海',
+        cityLatitude: 31.2304,
+        cityLongitude: 121.4737,
+        hasSeededDemo: true,
+        avatarProfileJson: serializeAvatarProfile(avatar)
+      };
+      const manifestJson: string = serializeSystemBackupManifest(items, outfits, snap, '1.0.0', 'phone_clone', 1735000000000);
+      const restored: RestoredManifestData | null = deserializeSystemBackupManifest(manifestJson);
+      expect(restored !== null).assertTrue();
+      if (restored !== null) {
+        expect(restored.items.length).assertEqual(items.length);
+        expect(restored.outfits.length).assertEqual(outfits.length);
+        expect(restored.settings !== null).assertTrue();
+        if (restored.settings !== null) {
+          expect(restored.settings.cityName).assertEqual('上海');
+          expect(restored.settings.offlineOnlyMode).assertTrue();
+        }
+      }
+
+      // SystemSyncMeta round-trip + timestamp formatting
+      const meta = new SystemSyncMeta();
+      meta.lastSystemBackupAt = 1735000000000;
+      meta.lastBackupSummary = '20 件衣物 · 3 套搭配';
+      const restoredMeta: SystemSyncMeta = deserializeSystemSyncMeta(serializeSystemSyncMeta(meta));
+      expect(restoredMeta.lastSystemBackupAt).assertEqual(1735000000000);
+      expect(restoredMeta.lastBackupSummary).assertEqual('20 件衣物 · 3 套搭配');
+      expect(formatSyncTimestamp(0)).assertEqual('尚未触发');
     });
   });
 }
