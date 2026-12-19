@@ -22,14 +22,14 @@ import {
 } from '../model/WeatherModels';
 import { evaluateOutfitForWeather } from '../engine/WarmthCalculator';
 import { resolveSelectionItems } from '../engine/OutfitRecommender';
+import { UserAvatarProfile } from '../model/AvatarModels';
 import { GarmentVisualCard } from '../components/GarmentVisualCard';
+import { VirtualTryOnStage } from '../components/VirtualTryOnStage';
 
 /**
- * Tab 2：选择器互动穿搭搭配台
- * - 为外套/上装/内搭/下装/鞋履/配饰 6 个部位提供三重选择器体验：
- *   1. 点击卡片打开可视化衣物选择器（带实时保暖变化预测）
- *   2. 左右快速切款按钮（‹ / ›）
- *   3. 鸿蒙原生滚轮选择器（TextPickerDialog）
+ * Tab 2：真人头像试衣镜 + 选择器互动穿搭搭配台
+ * - 支持「🪞 真人试衣镜（左右滑动 / 点击换装）」与「⊞ 6格平铺画布」自由切换
+ * - 为外套/上装/内搭/下装/鞋履/配饰 6 个部位提供滑动快切、点击可视化选图、鸿蒙原生滚轮选择器与锁定功能
  * - 实时计算当前搭配总保暖数值、叠穿加成、适宜温度与当前天气契合评估
  */
 @Component
@@ -39,16 +39,20 @@ export struct OutfitBuilderView {
   @Prop locks: OutfitLockState = new OutfitLockState();
   @Prop activeWeather: WeatherInfo = new WeatherInfo();
   @Prop thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
+  @Prop avatarProfile: UserAvatarProfile = new UserAvatarProfile();
 
   onSlotChange: (category: ClothingCategory, itemId: string) => void = () => {};
   onToggleLock: (category: ClothingCategory) => void = () => {};
+  onToggleLockAll: (lockSelected: boolean) => void = () => {};
   onOpenSlotPicker: (category: ClothingCategory) => void = () => {};
+  onOpenAvatarStudio: () => void = () => {};
   onSmartShuffle: (matchWeather: boolean) => void = () => {};
   onApplyBestRecommend: () => void = () => {};
   onClearSelection: () => void = () => {};
   onSaveOutfit: (name: string, occasion: string, notes: string) => void = () => {};
   onWearCurrentOutfit: () => void = () => {};
 
+  @State stageMode: string = 'mirror';
   @State showSaveSheet: boolean = false;
   @State outfitNameInput: string = '';
   @State selectedOccasion: string = '日常通勤';
@@ -82,6 +86,15 @@ export struct OutfitBuilderView {
       }
     }
     return null;
+  }
+
+  private hasAnyLockedSlot(): boolean {
+    for (let i = 0; i < CATEGORY_ORDER.length; i++) {
+      if (isCategoryLocked(this.locks, CATEGORY_ORDER[i])) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private getSlotRenderKey(cat: ClothingCategory, includeLock: boolean): string {
@@ -176,7 +189,7 @@ export struct OutfitBuilderView {
                 .fontSize(22)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#1F1D1A')
-              Text('使用选择器自由组合各部位衣物，实时测算保暖度')
+              Text('左右滑动或点击自由搭配，实时测算整套保暖度')
                 .fontSize(12)
                 .fontColor('#7D7870')
                 .maxLines(1)
@@ -205,9 +218,9 @@ export struct OutfitBuilderView {
           // 1. 实时保暖度仪表盘卡片
           this.ThermalGaugeCard(this.getEvaluation())
 
-          // 2. 搭配快捷操作栏
-          Row({ space: 8 }) {
-            Button('🎲 随天气随机', { type: ButtonType.Normal })
+          // 2. 搭配快捷操作栏（随天气随机 / 今日最佳 / 锁定切换 / 清空）
+          Row({ space: 6 }) {
+            Button('🎲 随天气搭', { type: ButtonType.Normal })
               .layoutWeight(1)
               .height(38)
               .fontSize(12)
@@ -215,6 +228,7 @@ export struct OutfitBuilderView {
               .fontColor('#FFFFFF')
               .backgroundColor('#C86D51')
               .borderRadius(12)
+              .padding({ left: 4, right: 4 })
               .onClick(() => this.onSmartShuffle(true))
 
             Button('✨ 今日最佳', { type: ButtonType.Normal })
@@ -225,46 +239,109 @@ export struct OutfitBuilderView {
               .backgroundColor('#FFFFFF')
               .border({ width: 1, color: '#E6E0D6' })
               .borderRadius(12)
+              .padding({ left: 4, right: 4 })
               .onClick(() => this.onApplyBestRecommend())
+
+            Button(this.hasAnyLockedSlot() ? '🔓 解锁' : '🔒 锁选', { type: ButtonType.Normal })
+              .height(38)
+              .fontSize(11)
+              .fontColor(this.hasAnyLockedSlot() ? '#FFFFFF' : '#57534C')
+              .backgroundColor(this.hasAnyLockedSlot() ? '#2F2C28' : '#FFFFFF')
+              .border({ width: 1, color: this.hasAnyLockedSlot() ? '#2F2C28' : '#E6E0D6' })
+              .borderRadius(12)
+              .padding({ left: 9, right: 9 })
+              .onClick(() => this.onToggleLockAll(!this.hasAnyLockedSlot()))
 
             Button('清空', { type: ButtonType.Normal })
               .height(38)
-              .fontSize(12)
+              .fontSize(11)
               .fontColor('#6E6A63')
               .backgroundColor('#EFECE6')
               .borderRadius(12)
-              .padding({ left: 14, right: 14 })
+              .padding({ left: 10, right: 10 })
               .onClick(() => this.onClearSelection())
           }
           .width('100%')
 
-          // 3. 可视化平铺搭配画布（3x2 展板）
-          Column({ space: 10 }) {
-            Row() {
-              Text('搭配全景画布')
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
-                .fontColor('#1F1D1A')
-              Text(`已选 ${this.getSelectedItems().length} / 6 件 · 点任意槽位可更换`)
-                .fontSize(11)
-                .fontColor('#8A847B')
-            }
-            .width('100%')
-            .justifyContent(FlexAlign.SpaceBetween)
-            .alignItems(VerticalAlign.Center)
+          // 3. 展示视图切换条：真人试衣镜（左右滑+点击） vs 6格平铺画布
+          Row({ space: 8 }) {
+            Text('🪞 真人试衣镜')
+              .layoutWeight(1)
+              .textAlign(TextAlign.Center)
+              .fontSize(12)
+              .maxLines(1)
+              .fontWeight(this.stageMode === 'mirror' ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.stageMode === 'mirror' ? '#FFFFFF' : '#57534C')
+              .padding({ top: 8, bottom: 8 })
+              .backgroundColor(this.stageMode === 'mirror' ? '#2F2C28' : '#FFFFFF')
+              .borderRadius(12)
+              .border({ width: 1, color: this.stageMode === 'mirror' ? '#2F2C28' : '#ECE7DF' })
+              .onClick(() => {
+                this.stageMode = 'mirror';
+              })
 
-            Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-              ForEach(CATEGORY_ORDER, (cat: ClothingCategory) => {
-                this.CollageSlotTile(cat)
-              }, (cat: ClothingCategory) => this.getSlotRenderKey(cat, false))
-            }
-            .width('100%')
+            Text('⊞ 6 格平铺画布')
+              .layoutWeight(1)
+              .textAlign(TextAlign.Center)
+              .fontSize(12)
+              .maxLines(1)
+              .fontWeight(this.stageMode === 'grid' ? FontWeight.Bold : FontWeight.Normal)
+              .fontColor(this.stageMode === 'grid' ? '#FFFFFF' : '#57534C')
+              .padding({ top: 8, bottom: 8 })
+              .backgroundColor(this.stageMode === 'grid' ? '#2F2C28' : '#FFFFFF')
+              .borderRadius(12)
+              .border({ width: 1, color: this.stageMode === 'grid' ? '#2F2C28' : '#ECE7DF' })
+              .onClick(() => {
+                this.stageMode = 'grid';
+              })
           }
           .width('100%')
-          .padding(14)
-          .backgroundColor('#FFFFFF')
-          .borderRadius(18)
-          .border({ width: 1, color: '#ECE7DF' })
+
+          if (this.stageMode === 'mirror') {
+            VirtualTryOnStage({
+              items: this.items,
+              selection: this.selection,
+              locks: this.locks,
+              avatarProfile: this.avatarProfile,
+              onCycleSlot: (cat: ClothingCategory, step: number) => {
+                this.cycleSlot(cat, step);
+              },
+              onOpenSlotPicker: (cat: ClothingCategory) => {
+                this.onOpenSlotPicker(cat);
+              },
+              onOpenAvatarStudio: () => {
+                this.onOpenAvatarStudio();
+              }
+            })
+          } else {
+            // 可视化平铺搭配画布（3x2 展板）
+            Column({ space: 10 }) {
+              Row() {
+                Text('搭配全景画布')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor('#1F1D1A')
+                Text(`已选 ${this.getSelectedItems().length} / 6 件 · 点任意槽位可更换`)
+                  .fontSize(11)
+                  .fontColor('#8A847B')
+              }
+              .width('100%')
+              .justifyContent(FlexAlign.SpaceBetween)
+              .alignItems(VerticalAlign.Center)
+
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+                ForEach(CATEGORY_ORDER, (cat: ClothingCategory) => {
+                  this.CollageSlotTile(cat)
+                }, (cat: ClothingCategory) => this.getSlotRenderKey(cat, false))
+              }
+              .width('100%')
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor('#FFFFFF')
+            .borderRadius(18)
+            .border({ width: 1, color: '#ECE7DF' })
+          }
 
           // 4. 六大部位衣物选择器列表（支持整行选图 + 左右快切 + 原生滚轮选择器 + 锁定）
           Column({ space: 10 }) {
@@ -643,7 +720,7 @@ export struct OutfitBuilderView {
                 .onClick(() => {
                   this.selectedOccasion = occ;
                 })
-            }, (occ: string) => occ)
+            }, (occ: string) => `${occ}_${this.selectedOccasion === occ ? 1 : 0}`)
           }
           .width('100%')
 

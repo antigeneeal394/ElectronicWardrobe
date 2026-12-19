@@ -41,19 +41,26 @@ import {
   serializeWardrobeBackup
 } from '../data/WardrobeSerializer';
 import { createDemoSavedOutfits, createDemoWardrobeItems } from '../data/SeedData';
+import {
+  cloneUserAvatarProfile,
+  UserAvatarProfile
+} from '../model/AvatarModels';
 import { ImageStorageService } from '../service/ImageStorageService';
+import { CutoutOutcome, CutoutService } from '../service/CutoutService';
 import { WeatherFetchResult, WeatherService } from '../service/WeatherService';
 import { RecommendView } from '../views/RecommendView';
 import { OutfitBuilderView } from '../views/OutfitBuilderView';
 import { WardrobeView } from '../views/WardrobeView';
 import { OutfitsAndSettingsView } from '../views/OutfitsAndSettingsView';
 import { AddEditClothingSheet } from '../components/AddEditClothingSheet';
+import { AvatarStudioSheet } from '../components/AvatarStudioSheet';
 import { ClothingPickerSheet } from '../components/ClothingPickerSheet';
 import { CityPickerSheet, OfflineWeatherSheet } from '../components/WeatherControlsSheet';
 
 enum ActiveSheetType {
   NONE = 'none',
   ADD_EDIT_CLOTHING = 'add_edit_clothing',
+  AVATAR_STUDIO = 'avatar_studio',
   SLOT_PICKER = 'slot_picker',
   CITY_PICKER = 'city_picker',
   OFFLINE_WEATHER = 'offline_weather'
@@ -71,6 +78,8 @@ struct Index {
   @State savedOutfits: SavedOutfit[] = [];
   @State currentSelection: OutfitSelection = new OutfitSelection();
   @State lockState: OutfitLockState = new OutfitLockState();
+  @State userAvatar: UserAvatarProfile = new UserAvatarProfile();
+  @State isBatchCutting: boolean = false;
 
   @State selectedCity: CityPreset = OFFLINE_CITY_CATALOG[0];
   @State baseWeather: WeatherInfo = createWeatherFromPreset(OFFLINE_WEATHER_PRESETS[2], OFFLINE_CITY_CATALOG[0]);
@@ -131,6 +140,7 @@ struct Index {
     this.offlineOnlyMode = settings.offlineOnlyMode;
     this.thermalPreference = settings.thermalPreference;
     this.selectedCity = settings.toCityPreset();
+    this.userAvatar = cloneUserAvatarProfile(settings.avatarProfile);
 
     let loadedItems: ClothingItem[] = await db.getAllClothingItems();
     let loadedOutfits: SavedOutfit[] = await db.getAllSavedOutfits();
@@ -208,13 +218,26 @@ struct Index {
     this.showSheet = false;
   }
 
+  private cleanupReplacedPath(oldPath: string, keepA: string, keepB: string): void {
+    if (oldPath.length === 0 || oldPath === keepA || oldPath === keepB) {
+      return;
+    }
+    ImageStorageService.getInstance().deleteClothingImage(oldPath);
+  }
+
   private async handleSaveClothing(item: ClothingItem): Promise<void> {
-    const wasEdit: boolean = this.editingItem !== null;
+    const previousItem: ClothingItem | null = this.editingItem;
+    const wasEdit: boolean = previousItem !== null;
     const db: WardrobeDatabase = WardrobeDatabase.getInstance();
     await db.upsertClothingItem(item);
+    if (previousItem !== null) {
+      this.cleanupReplacedPath(previousItem.imagePath, item.imagePath, item.rawImagePath);
+      this.cleanupReplacedPath(previousItem.rawImagePath, item.imagePath, item.rawImagePath);
+    }
     this.items = await db.getAllClothingItems();
     this.closeSheet();
-    this.showToastMessage(wasEdit ? `已更新「${item.name}」` : `已入库「${item.name}」`);
+    const cutoutNote: string = item.isCutout && item.imagePath.length > 0 ? '（已自动透明抠图）' : '';
+    this.showToastMessage(wasEdit ? `已更新「${item.name}」${cutoutNote}` : `已入库「${item.name}」${cutoutNote}`);
   }
 
   private async handleDeleteClothing(itemId: string): Promise<void> {
@@ -225,8 +248,14 @@ struct Index {
         break;
       }
     }
-    if (target !== null && target.imagePath.length > 0) {
-      ImageStorageService.getInstance().deleteClothingImage(target.imagePath);
+    if (target !== null) {
+      const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+      if (target.imagePath.length > 0) {
+        imgSvc.deleteClothingImage(target.imagePath);
+      }
+      if (target.rawImagePath.length > 0 && target.rawImagePath !== target.imagePath) {
+        imgSvc.deleteClothingImage(target.rawImagePath);
+      }
     }
     const db: WardrobeDatabase = WardrobeDatabase.getInstance();
     await db.deleteClothingItem(itemId);
@@ -258,6 +287,76 @@ struct Index {
     this.showToastMessage('已删除该衣物');
   }
 
+  private async handleSaveAvatarProfile(profile: UserAvatarProfile): Promise<void> {
+    const oldFace: string = this.userAvatar.faceCutoutPath;
+    const oldRaw: string = this.userAvatar.rawPortraitPath;
+    const nextProfile: UserAvatarProfile = cloneUserAvatarProfile(profile);
+    this.userAvatar = nextProfile;
+    await PreferencesManager.getInstance().saveAvatarProfile(nextProfile);
+    this.cleanupReplacedPath(oldFace, nextProfile.faceCutoutPath, nextProfile.rawPortraitPath);
+    this.cleanupReplacedPath(oldRaw, nextProfile.faceCutoutPath, nextProfile.rawPortraitPath);
+    this.closeSheet();
+    this.showToastMessage(
+      nextProfile.faceCutoutPath.length > 0
+        ? '真人抠脸头像与试衣镜设置已保存'
+        : '试衣镜设置已更新'
+    );
+  }
+
+  private async handleBatchCutoutPhotos(): Promise<void> {
+    if (this.isBatchCutting) {
+      return;
+    }
+    const pending: ClothingItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      const candidate: ClothingItem = this.items[i];
+      if (candidate.imagePath.length > 0 && !candidate.isCutout) {
+        pending.push(candidate);
+      }
+    }
+    if (pending.length === 0) {
+      this.showToastMessage('所有已拍照衣物均已完成抠图（示例配色卡无需抠图）');
+      return;
+    }
+    this.isBatchCutting = true;
+    this.showToastMessage(`开始为 ${pending.length} 件衣物执行离线自动抠图...`);
+
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    const cutoutSvc: CutoutService = CutoutService.getInstance();
+    let successCount: number = 0;
+    let failCount: number = 0;
+
+    try {
+      for (let i = 0; i < pending.length; i++) {
+        const item: ClothingItem = pending[i];
+        const srcRaw: string = item.rawImagePath.length > 0 ? item.rawImagePath : item.imagePath;
+        const outcome: CutoutOutcome = await cutoutSvc.extractGarmentCutout(srcRaw, 36, false);
+        if (outcome.success && outcome.outputPath.length > 0) {
+          const updated: ClothingItem = cloneClothingItem(item);
+          updated.rawImagePath = srcRaw;
+          updated.imagePath = outcome.outputPath;
+          updated.isCutout = true;
+          updated.updatedAt = Date.now();
+          await db.upsertClothingItem(updated);
+          successCount += 1;
+        } else {
+          failCount += 1;
+        }
+      }
+      this.items = await db.getAllClothingItems();
+    } finally {
+      this.isBatchCutting = false;
+    }
+
+    if (successCount > 0 && failCount === 0) {
+      this.showToastMessage(`已完成 ${successCount} 件衣物的离线自动抠图`);
+    } else if (successCount > 0) {
+      this.showToastMessage(`完成 ${successCount} 件抠图，${failCount} 件背景较复杂已保留原图`);
+    } else {
+      this.showToastMessage('待处理衣物背景较复杂，可在单品编辑页调整容差重抠');
+    }
+  }
+
   private async handleToggleLaundry(item: ClothingItem): Promise<void> {
     const updated: ClothingItem = cloneClothingItem(item);
     updated.laundryStatus = updated.laundryStatus === LaundryStatus.CLEAN
@@ -287,6 +386,27 @@ struct Index {
     const nextLock: OutfitLockState = this.lockState.clone();
     nextLock.toggleLock(category);
     this.lockState = nextLock;
+  }
+
+  private handleToggleLockAll(lockSelected: boolean): void {
+    const nextLock = new OutfitLockState();
+    if (lockSelected) {
+      if (!this.currentSelection.hasAnyItem()) {
+        this.showToastMessage('当前搭配为空，请先选择衣物后再锁定');
+        return;
+      }
+      nextLock.outerwearLocked = this.currentSelection.outerwearId.length > 0;
+      nextLock.topLocked = this.currentSelection.topId.length > 0;
+      nextLock.innerLocked = this.currentSelection.innerId.length > 0;
+      nextLock.bottomLocked = this.currentSelection.bottomId.length > 0;
+      nextLock.shoesLocked = this.currentSelection.shoesId.length > 0;
+      nextLock.accessoryLocked = this.currentSelection.accessoryId.length > 0;
+      this.lockState = nextLock;
+      this.showToastMessage('已锁定当前选中的全部单品（随机搭配时保持不变）');
+    } else {
+      this.lockState = nextLock;
+      this.showToastMessage('已解锁全部搭配部位');
+    }
   }
 
   private handleSmartShuffle(matchWeather: boolean): void {
@@ -490,6 +610,7 @@ struct Index {
               offlineOnlyMode: this.offlineOnlyMode,
               isRefreshingWeather: this.isRefreshingWeather,
               weatherNotice: this.weatherNotice,
+              avatarProfile: this.userAvatar,
               onSelectForecastDay: (idx: number) => {
                 this.selectedForecastDay = idx;
               },
@@ -502,10 +623,13 @@ struct Index {
               onOpenOfflineWeather: () => {
                 this.openSheet(ActiveSheetType.OFFLINE_WEATHER);
               },
+              onOpenAvatarStudio: () => {
+                this.openSheet(ActiveSheetType.AVATAR_STUDIO);
+              },
               onApplyToBuilder: (sel: OutfitSelection) => {
                 this.currentSelection = cloneOutfitSelection(sel);
                 this.switchTab(1);
-                this.showToastMessage('已载入搭配台，可继续用选择器替换单品');
+                this.showToastMessage('已载入试衣镜，可左右滑动或点击换搭单品');
               },
               onWearOutfit: (sel: OutfitSelection) => {
                 this.handleWearSelection(sel);
@@ -526,15 +650,22 @@ struct Index {
               locks: this.lockState,
               activeWeather: this.getActiveWeather(),
               thermalPreference: this.thermalPreference,
+              avatarProfile: this.userAvatar,
               onSlotChange: (cat: ClothingCategory, id: string) => {
                 this.handleSlotChange(cat, id);
               },
               onToggleLock: (cat: ClothingCategory) => {
                 this.handleToggleLock(cat);
               },
+              onToggleLockAll: (lockSelected: boolean) => {
+                this.handleToggleLockAll(lockSelected);
+              },
               onOpenSlotPicker: (cat: ClothingCategory) => {
                 this.pickerCategory = cat;
                 this.openSheet(ActiveSheetType.SLOT_PICKER);
+              },
+              onOpenAvatarStudio: () => {
+                this.openSheet(ActiveSheetType.AVATAR_STUDIO);
               },
               onSmartShuffle: (matchWeather: boolean) => {
                 this.handleSmartShuffle(matchWeather);
@@ -555,7 +686,7 @@ struct Index {
               }
             })
           }
-          .tabBar(this.TabBarItem(1, '🧩', '搭配台'))
+          .tabBar(this.TabBarItem(1, '🪞', '试衣搭配'))
 
           TabContent() {
             WardrobeView({
@@ -579,7 +710,7 @@ struct Index {
               onQuickSelectForOutfit: (item: ClothingItem) => {
                 this.handleSlotChange(item.category, item.id);
                 this.switchTab(1);
-                this.showToastMessage(`已将「${item.name}」选入搭配台`);
+                this.showToastMessage(`已将「${item.name}」选入试衣镜搭配`);
               }
             })
           }
@@ -593,10 +724,12 @@ struct Index {
               thermalPreference: this.thermalPreference,
               isRdbPersistent: this.isRdbPersistent,
               cachedWeatherCities: this.cachedWeatherCities,
+              avatarProfile: this.userAvatar,
+              isBatchCutting: this.isBatchCutting,
               onLoadOutfitToBuilder: (sel: OutfitSelection) => {
                 this.currentSelection = cloneOutfitSelection(sel);
                 this.switchTab(1);
-                this.showToastMessage('已载入穿搭方案到搭配台');
+                this.showToastMessage('已载入穿搭方案到试衣镜');
               },
               onWearSavedOutfit: (outfit: SavedOutfit) => {
                 this.handleWearSavedOutfit(outfit);
@@ -609,6 +742,12 @@ struct Index {
               },
               onChangeThermalPreference: (pref: ThermalPreference) => {
                 this.handleChangeThermalPreference(pref);
+              },
+              onOpenAvatarStudio: () => {
+                this.openSheet(ActiveSheetType.AVATAR_STUDIO);
+              },
+              onBatchCutoutPhotos: () => {
+                this.handleBatchCutoutPhotos();
               },
               onExportOfflineBackup: () => {
                 this.handleExportOfflineBackup();
@@ -679,6 +818,17 @@ struct Index {
         },
         onDelete: (itemId: string) => {
           this.handleDeleteClothing(itemId);
+        },
+        onCancel: () => {
+          this.closeSheet();
+        }
+      })
+    } else if (this.activeSheet === ActiveSheetType.AVATAR_STUDIO) {
+      AvatarStudioSheet({
+        currentProfile: this.userAvatar,
+        sessionId: this.sheetSessionId,
+        onSave: (profile: UserAvatarProfile) => {
+          this.handleSaveAvatarProfile(profile);
         },
         onCancel: () => {
           this.closeSheet();

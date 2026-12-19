@@ -19,6 +19,8 @@ import {
 } from '../model/WeatherModels';
 import { calculateTargetWarmth, getDiurnalSwing } from '../engine/WarmthCalculator';
 import { buildWeatherForForecastDay, recommendOutfits } from '../engine/OutfitRecommender';
+import { UserAvatarProfile } from '../model/AvatarModels';
+import { ImageStorageService } from '../service/ImageStorageService';
 import { GarmentVisualCard } from '../components/GarmentVisualCard';
 
 /**
@@ -33,14 +35,23 @@ export struct RecommendView {
   @Prop offlineOnlyMode: boolean = false;
   @Prop isRefreshingWeather: boolean = false;
   @Prop weatherNotice: string = '';
+  @Prop avatarProfile: UserAvatarProfile = new UserAvatarProfile();
 
   onSelectForecastDay: (index: number) => void = () => {};
   onRefreshWeather: () => void = () => {};
   onOpenCityPicker: () => void = () => {};
   onOpenOfflineWeather: () => void = () => {};
+  onOpenAvatarStudio: () => void = () => {};
   onApplyToBuilder: (selection: OutfitSelection) => void = () => {};
   onWearOutfit: (selection: OutfitSelection) => void = () => {};
   onGoAddClothing: () => void = () => {};
+
+  private getAvatarUri(): string {
+    if (this.avatarProfile.faceCutoutPath.length === 0) {
+      return '';
+    }
+    return ImageStorageService.getInstance().resolveDisplayUri(this.avatarProfile.faceCutoutPath);
+  }
 
   private getActiveWeather(): WeatherInfo {
     return buildWeatherForForecastDay(this.baseWeather, this.selectedDayIndex);
@@ -89,11 +100,29 @@ export struct RecommendView {
   build() {
     Scroll() {
       Column({ space: 14 }) {
-        // 顶部标题栏
-        Row() {
+        // 顶部标题栏 + 真人头像快捷入口
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.getAvatarUri().length > 0) {
+              Image(this.getAvatarUri())
+                .width(38)
+                .height(38)
+                .objectFit(ImageFit.Contain)
+            } else {
+              Text('👩')
+                .fontSize(20)
+            }
+          }
+          .width(42)
+          .height(42)
+          .backgroundColor('#FFFFFF')
+          .borderRadius(21)
+          .border({ width: 1.2, color: this.getAvatarUri().length > 0 ? '#C86D51' : '#E6DFD3' })
+          .onClick(() => this.onOpenAvatarStudio())
+
           Column({ space: 2 }) {
             Text('暖衣阁')
-              .fontSize(24)
+              .fontSize(22)
               .fontWeight(FontWeight.Bold)
               .fontColor('#1F1D1A')
             Text(`按天气保暖值智能推荐 · ${getThermalPreferenceLabel(this.thermalPreference)}`)
@@ -103,7 +132,6 @@ export struct RecommendView {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           .layoutWeight(1)
-          .margin({ right: 8 })
           .alignItems(HorizontalAlign.Start)
 
           Text(this.offlineOnlyMode ? '离线锁定' : getWeatherSourceLabel(this.getActiveWeather().source))
@@ -503,7 +531,7 @@ export struct RecommendView {
 
       // 操作按钮行
       Row({ space: 10 }) {
-        Button('去搭配台微调', { type: ButtonType.Normal })
+        Button('🪞 去试衣镜搭配', { type: ButtonType.Normal })
           .layoutWeight(1)
           .height(38)
           .fontSize(13)

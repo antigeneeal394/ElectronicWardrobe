@@ -46,6 +46,9 @@ export struct WardrobeView {
   @State selectedCategoryFilter: string = 'all';
   @State searchKeyword: string = '';
   @State sortMode: WardrobeSortMode = WardrobeSortMode.LATEST;
+  @State onlyFavorites: boolean = false;
+  @State onlyClean: boolean = false;
+  @State onlyCutout: boolean = false;
 
   private getFilteredItems(): ClothingItem[] {
     const kw: string = this.searchKeyword.trim().toLowerCase();
@@ -53,6 +56,15 @@ export struct WardrobeView {
     for (let i = 0; i < this.items.length; i++) {
       const it: ClothingItem = this.items[i];
       if (this.selectedCategoryFilter !== 'all' && it.category !== this.selectedCategoryFilter) {
+        continue;
+      }
+      if (this.onlyFavorites && !it.isFavorite) {
+        continue;
+      }
+      if (this.onlyClean && it.laundryStatus !== LaundryStatus.CLEAN) {
+        continue;
+      }
+      if (this.onlyCutout && (!it.isCutout || it.imagePath.length === 0)) {
         continue;
       }
       if (kw.length > 0) {
@@ -77,6 +89,22 @@ export struct WardrobeView {
       return b.updatedAt - a.updatedAt;
     });
     return list;
+  }
+
+  private hasActiveFilters(): boolean {
+    return this.selectedCategoryFilter !== 'all' ||
+      this.searchKeyword.trim().length > 0 ||
+      this.onlyFavorites ||
+      this.onlyClean ||
+      this.onlyCutout;
+  }
+
+  private resetFilters(): void {
+    this.selectedCategoryFilter = 'all';
+    this.searchKeyword = '';
+    this.onlyFavorites = false;
+    this.onlyClean = false;
+    this.onlyCutout = false;
   }
 
   private getCleanCount(): number {
@@ -185,7 +213,7 @@ export struct WardrobeView {
                 .onClick(() => {
                   this.selectedCategoryFilter = meta.category;
                 })
-              }, (meta: CategoryMeta) => meta.category)
+              }, (meta: CategoryMeta) => `${meta.category}_${this.selectedCategoryFilter === meta.category ? 1 : 0}`)
             }
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -193,21 +221,57 @@ export struct WardrobeView {
           .align(Alignment.Start)
           .width('100%')
 
-          // 排序栏（支持窄屏/大字体自动折行）
+          // 排序与快捷状态筛选栏（支持窄屏自动折行）
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(SORT_CHIPS, (chip: SortChip) => {
               Text(chip.label)
                 .fontSize(11)
                 .fontColor(this.sortMode === chip.mode ? '#C86D51' : '#7D7870')
                 .fontWeight(this.sortMode === chip.mode ? FontWeight.Medium : FontWeight.Normal)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .margin({ right: 8, bottom: 4 })
+                .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                .margin({ right: 6, bottom: 5 })
                 .backgroundColor(this.sortMode === chip.mode ? '#FCECE7' : '#EFECE6')
                 .borderRadius(10)
                 .onClick(() => {
                   this.sortMode = chip.mode;
                 })
-            }, (chip: SortChip) => chip.mode)
+            }, (chip: SortChip) => `${chip.mode}_${this.sortMode === chip.mode ? 1 : 0}`)
+
+            Text('★ 收藏')
+              .fontSize(11)
+              .fontColor(this.onlyFavorites ? '#FFFFFF' : '#7D7870')
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .margin({ right: 6, bottom: 5 })
+              .backgroundColor(this.onlyFavorites ? '#D88B28' : '#FFFFFF')
+              .border({ width: 1, color: this.onlyFavorites ? '#D88B28' : '#E8E3DA' })
+              .borderRadius(10)
+              .onClick(() => {
+                this.onlyFavorites = !this.onlyFavorites;
+              })
+
+            Text('✓ 可穿')
+              .fontSize(11)
+              .fontColor(this.onlyClean ? '#FFFFFF' : '#7D7870')
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .margin({ right: 6, bottom: 5 })
+              .backgroundColor(this.onlyClean ? '#2B7A67' : '#FFFFFF')
+              .border({ width: 1, color: this.onlyClean ? '#2B7A67' : '#E8E3DA' })
+              .borderRadius(10)
+              .onClick(() => {
+                this.onlyClean = !this.onlyClean;
+              })
+
+            Text('✨ 已抠图')
+              .fontSize(11)
+              .fontColor(this.onlyCutout ? '#FFFFFF' : '#7D7870')
+              .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+              .margin({ right: 6, bottom: 5 })
+              .backgroundColor(this.onlyCutout ? '#4A6B62' : '#FFFFFF')
+              .border({ width: 1, color: this.onlyCutout ? '#4A6B62' : '#E8E3DA' })
+              .borderRadius(10)
+              .onClick(() => {
+                this.onlyCutout = !this.onlyCutout;
+              })
           }
           .width('100%')
         }
@@ -222,24 +286,38 @@ export struct WardrobeView {
                 Text('未找到符合条件的衣物')
                   .fontSize(14)
                   .fontColor('#7D7870')
-                Button('+ 添加新衣物')
-                  .fontSize(13)
-                  .fontColor('#FFFFFF')
-                  .backgroundColor('#C86D51')
-                  .borderRadius(19)
-                  .height(38)
-                  .padding({ left: 18, right: 18 })
-                  .onClick(() => this.onOpenAdd(this.getTargetAddCategory()))
+                Row({ space: 10 }) {
+                  if (this.hasActiveFilters()) {
+                    Button('清除筛选', { type: ButtonType.Normal })
+                      .fontSize(13)
+                      .fontColor('#4E4A44')
+                      .backgroundColor('#EFECE6')
+                      .borderRadius(19)
+                      .height(38)
+                      .padding({ left: 16, right: 16 })
+                      .onClick(() => {
+                        this.resetFilters();
+                      })
+                  }
+                  Button('+ 添加新衣物', { type: ButtonType.Normal })
+                    .fontSize(13)
+                    .fontColor('#FFFFFF')
+                    .backgroundColor('#C86D51')
+                    .borderRadius(19)
+                    .height(38)
+                    .padding({ left: 18, right: 18 })
+                    .onClick(() => this.onOpenAdd(this.getTargetAddCategory()))
+                }
               }
               .width('100%')
-              .padding(36)
+              .padding(32)
               .backgroundColor('#FFFFFF')
               .borderRadius(18)
             } else {
               Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
                 ForEach(this.getFilteredItems(), (item: ClothingItem) => {
                   this.WardrobeItemCard(item)
-                }, (item: ClothingItem) => `${item.id}_${item.updatedAt}_${item.laundryStatus}_${item.isFavorite}_${item.wearCount}`)
+                }, (item: ClothingItem) => `${item.id}_${item.updatedAt}_${item.laundryStatus}_${item.isFavorite}_${item.wearCount}_${item.isCutout ? 1 : 0}`)
               }
               .width('100%')
             }
@@ -332,6 +410,16 @@ export struct WardrobeView {
           .borderRadius(6)
           .onClick(() => this.onToggleLaundry(item))
 
+        if (item.isCutout && item.imagePath.length > 0) {
+          Text('✨ 已抠图')
+            .fontSize(10)
+            .fontColor('#8A543E')
+            .padding({ left: 5, right: 5, top: 3, bottom: 3 })
+            .margin({ right: 4, bottom: 4 })
+            .backgroundColor('#FCECE7')
+            .borderRadius(6)
+            .onClick(() => this.onOpenEdit(item))
+        }
         if (item.isWindproof) {
           Text('防风')
             .fontSize(10)

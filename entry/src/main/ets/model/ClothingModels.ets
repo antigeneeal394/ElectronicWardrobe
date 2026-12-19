@@ -106,8 +106,12 @@ export class ClothingItem {
   material: string = '纯棉';
   isWindproof: boolean = false;
   isWaterproof: boolean = false;
-  /** 应用沙箱本地图片相对或绝对路径，离线可访问；空字符串时展示矢量配色卡片 */
+  /** 应用沙箱本地图片相对或绝对路径（自动抠图后会优先指向透明背景 PNG）；空字符串时展示矢量配色卡片 */
   imagePath: string = '';
+  /** 原始未抠图照片路径（用于切换原图/透明抠图或重新抠图） */
+  rawImagePath: string = '';
+  /** 当前展示的 imagePath 是否为自动抠图后的透明背景 PNG */
+  isCutout: boolean = false;
   brand: string = '';
   notes: string = '';
   laundryStatus: LaundryStatus = LaundryStatus.CLEAN;
@@ -118,27 +122,7 @@ export class ClothingItem {
   updatedAt: number = 0;
 
   clone(): ClothingItem {
-    const copy = new ClothingItem();
-    copy.id = this.id;
-    copy.name = this.name;
-    copy.category = this.category;
-    copy.subType = this.subType;
-    copy.warmthValue = this.warmthValue;
-    copy.color = this.color;
-    copy.season = this.season;
-    copy.material = this.material;
-    copy.isWindproof = this.isWindproof;
-    copy.isWaterproof = this.isWaterproof;
-    copy.imagePath = this.imagePath;
-    copy.brand = this.brand;
-    copy.notes = this.notes;
-    copy.laundryStatus = this.laundryStatus;
-    copy.isFavorite = this.isFavorite;
-    copy.wearCount = this.wearCount;
-    copy.lastWornAt = this.lastWornAt;
-    copy.createdAt = this.createdAt;
-    copy.updatedAt = this.updatedAt;
-    return copy;
+    return cloneClothingItem(this);
   }
 }
 
@@ -399,6 +383,8 @@ export function cloneClothingItem(src: ClothingItem): ClothingItem {
   copy.isWindproof = src.isWindproof;
   copy.isWaterproof = src.isWaterproof;
   copy.imagePath = src.imagePath;
+  copy.rawImagePath = src.rawImagePath;
+  copy.isCutout = src.isCutout;
   copy.brand = src.brand;
   copy.notes = src.notes;
   copy.laundryStatus = src.laundryStatus;

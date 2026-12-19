@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CityPreset, OFFLINE_CITY_CATALOG, ThermalPreference } from '../model/WeatherModels';
+import { deserializeAvatarProfile, serializeAvatarProfile, UserAvatarProfile } from '../model/AvatarModels';
 
 const DOMAIN: number = 0x1003;
 const TAG: string = 'PreferencesManager';
@@ -15,6 +16,7 @@ const KEY_CITY_LAT: string = 'selected_city_lat';
 const KEY_CITY_LON: string = 'selected_city_lon';
 const KEY_SEEDED_DEMO: string = 'has_seeded_demo';
 const KEY_MANUAL_WEATHER: string = 'manual_weather_json';
+const KEY_AVATAR_PROFILE: string = 'user_avatar_profile_json';
 
 export class UserSettings {
   offlineOnlyMode: boolean = false;
@@ -23,6 +25,7 @@ export class UserSettings {
   cityLatitude: number = 39.9042;
   cityLongitude: number = 116.4074;
   hasSeededDemo: boolean = false;
+  avatarProfile: UserAvatarProfile = new UserAvatarProfile();
 
   toCityPreset(): CityPreset {
     return {
@@ -86,6 +89,9 @@ export class PreferencesManager {
 
       const seededVal: preferences.ValueType = await this.prefs.get(KEY_SEEDED_DEMO, false);
       settings.hasSeededDemo = seededVal as boolean;
+
+      const avatarVal: preferences.ValueType = await this.prefs.get(KEY_AVATAR_PROFILE, '');
+      settings.avatarProfile = deserializeAvatarProfile(avatarVal as string);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'loadSettings warning: %{public}s', error.message);
@@ -141,5 +147,13 @@ export class PreferencesManager {
     }
     const val: preferences.ValueType = await this.prefs.get(KEY_MANUAL_WEATHER, '');
     return val as string;
+  }
+
+  async saveAvatarProfile(profile: UserAvatarProfile): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    await this.prefs.put(KEY_AVATAR_PROFILE, serializeAvatarProfile(profile));
+    await this.prefs.flush();
   }
 }

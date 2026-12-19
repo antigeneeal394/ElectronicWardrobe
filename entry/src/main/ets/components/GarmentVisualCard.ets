@@ -11,8 +11,9 @@ import { ImageStorageService } from '../service/ImageStorageService';
 
 /**
  * 衣物视觉缩略卡片：
- * - 有本地沙箱照片时直接离线渲染照片
- * - 无照片时渲染基于衣物真实色系与品类的精致卡片，确保零图片也能直观搭配
+ * - 自动抠图后的透明 PNG 采用柔光画室底衬 + ImageFit.Contain 完整展现版型轮廓（不裁切袖口与下摆）
+ * - 未抠图原图采用 ImageFit.Cover 铺满展示
+ * - 无照片时渲染基于衣物真实色系与品类的精致矢量色卡
  */
 @Component
 export struct GarmentVisualCard {
@@ -29,7 +30,40 @@ export struct GarmentVisualCard {
 
   build() {
     Stack({ alignContent: Alignment.TopEnd }) {
-      if (this.getDisplayImageUri().length > 0) {
+      if (this.getDisplayImageUri().length > 0 && this.item.isCutout) {
+        // 自动抠图透明 PNG 专属展台卡片：完整呈现整件衣物轮廓
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column() {
+            Image(this.getDisplayImageUri())
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Contain)
+          }
+          .width('100%')
+          .height(this.cardHeight)
+          .padding(this.compact ? 4 : 7)
+          .borderRadius(12)
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: [
+              ['#FDFBF7', 0.0],
+              ['#F0EAE0', 1.0]
+            ]
+          })
+          .border({ width: 1, color: '#ECE5DA' })
+
+          if (!this.compact) {
+            Text('✨')
+              .fontSize(10)
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+              .backgroundColor('#FFFFFFDD')
+              .borderRadius(8)
+              .margin({ top: 6, left: 6 })
+          }
+        }
+        .width('100%')
+        .height(this.cardHeight)
+      } else if (this.getDisplayImageUri().length > 0) {
         Image(this.getDisplayImageUri())
           .width('100%')
           .height(this.cardHeight)

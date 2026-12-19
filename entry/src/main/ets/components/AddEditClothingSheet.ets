@@ -19,7 +19,9 @@ import {
   SubTypePreset,
   WarmthLevelInfo
 } from '../model/ClothingModels';
+import { promptAction } from '@kit.ArkUI';
 import { ImageStorageService } from '../service/ImageStorageService';
+import { CutoutOutcome, CutoutService } from '../service/CutoutService';
 
 interface WarmthQuickChip {
   label: string;
@@ -35,7 +37,7 @@ const WARMTH_QUICK_CHIPS: WarmthQuickChip[] = [
 
 /**
  * 衣物入库与编辑表单组件：
- * - 支持系统相册/拍照离线入库（复制到应用沙箱）
+ * - 上传/拍摄衣物后自动离线抠出衣物主体（透明背景 PNG）存入本地沙箱，支持一键切换原图或调节容差重抠
  * - 支持按品类快速套用保暖值预设，也支持 0.5 步进滑块与微调按钮精确设置保温度数值
  */
 @Component
@@ -57,6 +59,11 @@ export struct AddEditClothingSheet {
   @State isWindproof: boolean = false;
   @State isWaterproof: boolean = false;
   @State imagePath: string = '';
+  @State rawImagePath: string = '';
+  @State cutoutImagePath: string = '';
+  @State isCutout: boolean = false;
+  @State cutoutTolerance: number = 36;
+  @State cutoutStatusTip: string = '';
   @State brand: string = '';
   @State notes: string = '';
   @State laundryStatus: LaundryStatus = LaundryStatus.CLEAN;
@@ -70,6 +77,8 @@ export struct AddEditClothingSheet {
 
   syncFormState(): void {
     this.errorTip = '';
+    this.cutoutStatusTip = '';
+    this.cutoutTolerance = 36;
     if (this.editItem !== null) {
       this.itemName = this.editItem.name;
       this.category = this.editItem.category;
@@ -81,6 +90,11 @@ export struct AddEditClothingSheet {
       this.isWindproof = this.editItem.isWindproof;
       this.isWaterproof = this.editItem.isWaterproof;
       this.imagePath = this.editItem.imagePath;
+      this.rawImagePath = this.editItem.rawImagePath.length > 0
+        ? this.editItem.rawImagePath
+        : (this.editItem.isCutout ? '' : this.editItem.imagePath);
+      this.cutoutImagePath = this.editItem.isCutout ? this.editItem.imagePath : '';
+      this.isCutout = this.editItem.isCutout;
       this.brand = this.editItem.brand;
       this.notes = this.editItem.notes;
       this.laundryStatus = this.editItem.laundryStatus;
@@ -97,6 +111,9 @@ export struct AddEditClothingSheet {
       this.isWindproof = false;
       this.isWaterproof = false;
       this.imagePath = '';
+      this.rawImagePath = '';
+      this.cutoutImagePath = '';
+      this.isCutout = false;
       this.brand = '';
       this.notes = '';
       this.laundryStatus = LaundryStatus.CLEAN;
@@ -104,16 +121,92 @@ export struct AddEditClothingSheet {
     }
   }
 
+  private cleanupSessionTempPath(candidatePath: string): void {
+    if (candidatePath.length === 0) {
+      return;
+    }
+    if (this.editItem !== null && (candidatePath === this.editItem.imagePath || candidatePath === this.editItem.rawImagePath)) {
+      return;
+    }
+    ImageStorageService.getInstance().deleteClothingImage(candidatePath);
+  }
+
   private async handlePickImage(): Promise<void> {
     if (this.isPickingPhoto) {
       return;
     }
     this.isPickingPhoto = true;
-    const savedPath: string = await ImageStorageService.getInstance().pickAndPersistClothingImage();
+    this.cutoutStatusTip = '正在导入照片并自动离线抠出衣物主体...';
+    const outcome: CutoutOutcome = await CutoutService.getInstance().pickAndCutoutGarment(this.cutoutTolerance);
     this.isPickingPhoto = false;
-    if (savedPath.length > 0) {
-      this.imagePath = savedPath;
+    if (outcome.rawPath.length === 0) {
+      this.cutoutStatusTip = '';
+      return;
     }
+    const prevRaw: string = this.rawImagePath;
+    const prevCutout: string = this.cutoutImagePath;
+    this.rawImagePath = outcome.rawPath;
+    if (outcome.success && outcome.outputPath.length > 0) {
+      this.cutoutImagePath = outcome.outputPath;
+      this.imagePath = outcome.outputPath;
+      this.isCutout = true;
+    } else {
+      this.cutoutImagePath = '';
+      this.imagePath = outcome.rawPath;
+      this.isCutout = false;
+    }
+    if (prevRaw !== this.rawImagePath && prevRaw !== this.cutoutImagePath) {
+      this.cleanupSessionTempPath(prevRaw);
+    }
+    if (prevCutout !== this.rawImagePath && prevCutout !== this.cutoutImagePath) {
+      this.cleanupSessionTempPath(prevCutout);
+    }
+    this.cutoutStatusTip = outcome.message;
+  }
+
+  private async handleReCutout(forceLocal: boolean): Promise<void> {
+    if (this.isPickingPhoto) {
+      return;
+    }
+    const sourceRaw: string = this.rawImagePath.length > 0 ? this.rawImagePath : this.imagePath;
+    if (sourceRaw.length === 0) {
+      return;
+    }
+    this.isPickingPhoto = true;
+    this.cutoutStatusTip = forceLocal
+      ? `正在按容差 ${this.cutoutTolerance} 重新去背景抠图...`
+      : '正在端侧离线重新自动抠图...';
+    const outcome: CutoutOutcome = await CutoutService.getInstance().extractGarmentCutout(
+      sourceRaw,
+      this.cutoutTolerance,
+      forceLocal
+    );
+    this.isPickingPhoto = false;
+    if (outcome.success && outcome.outputPath.length > 0) {
+      const prevCutout: string = this.cutoutImagePath;
+      this.rawImagePath = sourceRaw;
+      this.cutoutImagePath = outcome.outputPath;
+      this.imagePath = outcome.outputPath;
+      this.isCutout = true;
+      if (prevCutout !== this.cutoutImagePath && prevCutout !== this.rawImagePath) {
+        this.cleanupSessionTempPath(prevCutout);
+      }
+    }
+    this.cutoutStatusTip = outcome.message;
+  }
+
+  private switchCutoutMode(useCutout: boolean): void {
+    if (useCutout && this.cutoutImagePath.length > 0) {
+      this.imagePath = this.cutoutImagePath;
+      this.isCutout = true;
+    } else if (!useCutout && this.rawImagePath.length > 0) {
+      this.imagePath = this.rawImagePath;
+      this.isCutout = false;
+    }
+  }
+
+  private adjustTolerance(delta: number): void {
+    this.cutoutTolerance = Math.round(Math.max(16, Math.min(72, this.cutoutTolerance + delta)));
   }
 
   private applySubTypePreset(preset: SubTypePreset): void {
@@ -130,6 +223,29 @@ export struct AddEditClothingSheet {
 
   private adjustWarmth(delta: number): void {
     this.warmthValue = clampWarmthValue(this.warmthValue + delta);
+  }
+
+  private async confirmDeleteItem(): Promise<void> {
+    if (this.editItem === null) {
+      return;
+    }
+    const targetId: string = this.editItem.id;
+    const targetName: string = this.editItem.name;
+    try {
+      const res: promptAction.ShowDialogSuccessResponse = await this.getUIContext().getPromptAction().showDialog({
+        title: '确认删除衣物',
+        message: `确定要将「${targetName}」从离线衣柜中永久删除吗？相关抠图文件也将一并清理。`,
+        buttons: [
+          { text: '取消', color: '#6E6A63' },
+          { text: '确认删除', color: '#C4473A' }
+        ]
+      });
+      if (res.index === 1) {
+        this.onDelete(targetId);
+      }
+    } catch (_err) {
+      // 用户点空白关闭或预览环境不支持弹窗时不误删
+    }
   }
 
   private handleSave(): void {
@@ -152,6 +268,8 @@ export struct AddEditClothingSheet {
     item.isWindproof = this.isWindproof;
     item.isWaterproof = this.isWaterproof;
     item.imagePath = this.imagePath;
+    item.rawImagePath = this.rawImagePath;
+    item.isCutout = this.isCutout && this.imagePath.length > 0;
     item.brand = this.brand.trim();
     item.notes = this.notes.trim();
     item.laundryStatus = this.laundryStatus;
@@ -216,71 +334,190 @@ export struct AddEditClothingSheet {
               .borderRadius(10)
           }
 
-          // 1. 照片采集（本地沙箱离线存储；点击预览框或按钮均可触发选图）
-          Row({ space: 14 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              if (this.getResolvedImageUri().length > 0) {
-                Image(this.getResolvedImageUri())
-                  .width(96)
-                  .height(96)
-                  .objectFit(ImageFit.Cover)
+          // 1. 照片采集与自动离线抠图卡片
+          Column({ space: 10 }) {
+            Row({ space: 14 }) {
+              Stack({ alignContent: Alignment.TopStart }) {
+                if (this.getResolvedImageUri().length > 0) {
+                  Column() {
+                    Image(this.getResolvedImageUri())
+                      .width('100%')
+                      .height('100%')
+                      .objectFit(this.isCutout ? ImageFit.Contain : ImageFit.Cover)
+                      .borderRadius(12)
+                  }
+                  .width(102)
+                  .height(102)
+                  .padding(this.isCutout ? 6 : 0)
                   .borderRadius(14)
-              } else {
-                Column({ space: 4 }) {
-                  Text(getCategoryMeta(this.category).iconText)
-                    .fontSize(32)
-                  Text('点此拍照/选图')
-                    .fontSize(10)
-                    .fontColor('#8A847B')
-                }
-                .width(96)
-                .height(96)
-                .justifyContent(FlexAlign.Center)
-                .backgroundColor('#F3EFE7')
-                .borderRadius(14)
-                .border({ width: 1, color: '#E6DFD3' })
-              }
-            }
-            .onClick(() => {
-              this.handlePickImage();
-            })
-
-            Column({ space: 8 }) {
-              Text('衣物实拍照片（离线保存）')
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor('#1F1D1A')
-              Text('选中后自动拷贝到应用离线沙箱，无网或删除相册原图仍可展示')
-                .fontSize(11)
-                .fontColor('#7D7870')
-                .lineHeight(16)
-              Row({ space: 8 }) {
-                Button(this.isPickingPhoto ? '打开相册中...' : '📷 拍照 / 选图')
-                  .fontSize(12)
-                  .fontColor('#FFFFFF')
-                  .backgroundColor('#2F2C28')
-                  .borderRadius(14)
-                  .height(32)
-                  .padding({ left: 12, right: 12 })
-                  .onClick(() => {
-                    this.handlePickImage();
+                  .linearGradient({
+                    direction: GradientDirection.Bottom,
+                    colors: [['#FDFBF7', 0.0], ['#EFE9DF', 1.0]]
                   })
-                if (this.imagePath.length > 0) {
-                  Button('清除')
+                  .border({ width: 1, color: '#E6DFD3' })
+                } else {
+                  Column({ space: 4 }) {
+                    Text(getCategoryMeta(this.category).iconText)
+                      .fontSize(32)
+                    Text('上传并自动抠图')
+                      .fontSize(10)
+                      .fontColor('#8A847B')
+                  }
+                  .width(102)
+                  .height(102)
+                  .justifyContent(FlexAlign.Center)
+                  .backgroundColor('#F3EFE7')
+                  .borderRadius(14)
+                  .border({ width: 1, color: '#E6DFD3' })
+                }
+
+                if (this.isCutout && this.getResolvedImageUri().length > 0) {
+                  Text('✨ 抠图')
+                    .fontSize(9)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#2B7A67')
+                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                    .backgroundColor('#E6F5F0EE')
+                    .borderRadius(7)
+                    .margin({ top: 5, left: 5 })
+                }
+              }
+              .onClick(() => {
+                this.handlePickImage();
+              })
+
+              Column({ space: 7 }) {
+                Text('衣物照片 · 自动离线抠图')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#1F1D1A')
+                Text('上传后自动识别衣物主体并抠除背景，以透明 PNG 存入离线衣柜，试衣搭配更逼真')
+                  .fontSize(11)
+                  .fontColor('#7D7870')
+                  .lineHeight(16)
+                Row({ space: 8 }) {
+                  Button(this.isPickingPhoto ? '自动抠图中...' : '📷 拍照 / 选图', { type: ButtonType.Normal })
+                    .layoutWeight(1)
                     .fontSize(12)
-                    .fontColor('#6E6A63')
-                    .backgroundColor('#EFECE6')
-                    .borderRadius(14)
-                    .height(32)
-                    .padding({ left: 12, right: 12 })
+                    .fontColor('#FFFFFF')
+                    .backgroundColor('#2F2C28')
+                    .borderRadius(11)
+                    .height(34)
+                    .padding({ left: 8, right: 8 })
+                    .enabled(!this.isPickingPhoto)
                     .onClick(() => {
-                      this.imagePath = '';
+                      this.handlePickImage();
+                    })
+                  if (this.imagePath.length > 0) {
+                    Button('清除', { type: ButtonType.Normal })
+                      .fontSize(12)
+                      .fontColor('#6E6A63')
+                      .backgroundColor('#EFECE6')
+                      .borderRadius(11)
+                      .height(34)
+                      .padding({ left: 10, right: 10 })
+                      .enabled(!this.isPickingPhoto)
+                      .onClick(() => {
+                        this.imagePath = '';
+                        this.rawImagePath = '';
+                        this.cutoutImagePath = '';
+                        this.isCutout = false;
+                        this.cutoutStatusTip = '';
+                      })
+                  }
+                }
+                .width('100%')
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width('100%')
+
+            if (this.cutoutStatusTip.length > 0) {
+              Text(this.cutoutStatusTip)
+                .fontSize(11)
+                .fontColor(this.isPickingPhoto ? '#C86D51' : '#2B7A67')
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                .backgroundColor(this.isPickingPhoto ? '#FCECE7' : '#EBF6F2')
+                .borderRadius(9)
+            }
+
+            // 抠图/原图切换与容差微调控制栏
+            if (this.imagePath.length > 0 || this.rawImagePath.length > 0) {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                if (this.cutoutImagePath.length > 0) {
+                  Text('✨ 透明抠图')
+                    .fontSize(11)
+                    .fontWeight(this.isCutout ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.isCutout ? '#FFFFFF' : '#4E4A44')
+                    .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                    .margin({ right: 6, bottom: 6 })
+                    .backgroundColor(this.isCutout ? '#2B7A67' : '#F4F1EA')
+                    .borderRadius(10)
+                    .onClick(() => this.switchCutoutMode(true))
+                }
+                if (this.rawImagePath.length > 0) {
+                  Text('📷 保留原图')
+                    .fontSize(11)
+                    .fontWeight(!this.isCutout ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(!this.isCutout ? '#FFFFFF' : '#4E4A44')
+                    .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                    .margin({ right: 6, bottom: 6 })
+                    .backgroundColor(!this.isCutout ? '#2F2C28' : '#F4F1EA')
+                    .borderRadius(10)
+                    .onClick(() => this.switchCutoutMode(false))
+                }
+                Text('✨ AI 重抠')
+                  .fontSize(11)
+                  .fontColor('#C86D51')
+                  .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+                  .margin({ right: 6, bottom: 6 })
+                  .backgroundColor('#FCECE7')
+                  .borderRadius(10)
+                  .opacity(this.isPickingPhoto ? 0.45 : 1.0)
+                  .onClick(() => {
+                    this.handleReCutout(false);
+                  })
+
+                Row({ space: 4 }) {
+                  Text('去纯底')
+                    .fontSize(10)
+                    .fontColor('#7D7870')
+                  Text('－')
+                    .fontSize(11)
+                    .fontColor('#3D3A35')
+                    .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+                    .backgroundColor('#EFECE6')
+                    .borderRadius(6)
+                    .onClick(() => this.adjustTolerance(-6))
+                  Text(`${this.cutoutTolerance}`)
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#3D3A35')
+                  Text('＋')
+                    .fontSize(11)
+                    .fontColor('#3D3A35')
+                    .padding({ left: 6, right: 6, top: 3, bottom: 3 })
+                    .backgroundColor('#EFECE6')
+                    .borderRadius(6)
+                    .onClick(() => this.adjustTolerance(6))
+                  Text('应用')
+                    .fontSize(10)
+                    .fontColor('#2B7A67')
+                    .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                    .backgroundColor('#E6F5F0')
+                    .borderRadius(6)
+                    .opacity(this.isPickingPhoto ? 0.45 : 1.0)
+                    .onClick(() => {
+                      this.handleReCutout(true);
                     })
                 }
+                .margin({ bottom: 6 })
+                .alignItems(VerticalAlign.Center)
               }
+              .width('100%')
             }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
           .padding(14)
@@ -701,9 +938,7 @@ export struct AddEditClothingSheet {
               .backgroundColor('#FDECEB')
               .borderRadius(14)
               .onClick(() => {
-                if (this.editItem !== null) {
-                  this.onDelete(this.editItem.id);
-                }
+                this.confirmDeleteItem();
               })
           }
 

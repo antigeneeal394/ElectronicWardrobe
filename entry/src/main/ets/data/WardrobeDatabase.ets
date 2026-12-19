@@ -37,6 +37,8 @@ const CREATE_CLOTHING_TABLE_SQL: string = `
     is_windproof INTEGER NOT NULL,
     is_waterproof INTEGER NOT NULL,
     image_path TEXT NOT NULL,
+    raw_image_path TEXT NOT NULL DEFAULT '',
+    is_cutout INTEGER NOT NULL DEFAULT 0,
     brand TEXT NOT NULL,
     notes TEXT NOT NULL,
     laundry_status TEXT NOT NULL,
@@ -80,7 +82,7 @@ const CREATE_WEATHER_CACHE_TABLE_SQL: string = `
 
 /**
  * 本地离线 SQLite (RDB) 存储层：
- * - 存储衣物目录、保暖值、已保存搭配方案与 7 天天气离线缓存
+ * - 存储衣物目录、保暖值、自动抠图路径、已保存搭配方案与 7 天天气离线缓存
  * - 在 Previewer 或数据库初始化异常时自动优雅退化为内存存储，保证界面稳定可用
  */
 export class WardrobeDatabase {
@@ -106,11 +108,22 @@ export class WardrobeDatabase {
       await rdbStore.executeSql(CREATE_CLOTHING_TABLE_SQL);
       await rdbStore.executeSql(CREATE_OUTFITS_TABLE_SQL);
       await rdbStore.executeSql(CREATE_WEATHER_CACHE_TABLE_SQL);
+      // 兼容旧版数据库：安全迁移新增的自动抠图字段
+      await this.tryAddColumn(rdbStore, 'ALTER TABLE clothing_items ADD COLUMN raw_image_path TEXT NOT NULL DEFAULT ""');
+      await this.tryAddColumn(rdbStore, 'ALTER TABLE clothing_items ADD COLUMN is_cutout INTEGER NOT NULL DEFAULT 0');
       this.store = rdbStore;
       hilog.info(DOMAIN, TAG, 'RDB store initialized successfully.');
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'init RDB failed, falling back to memory store: %{public}s', error.message);
+    }
+  }
+
+  private async tryAddColumn(rdbStore: relationalStore.RdbStore, sql: string): Promise<void> {
+    try {
+      await rdbStore.executeSql(sql);
+    } catch (_err) {
+      // 列已存在时忽略异常
     }
   }
 
@@ -131,6 +144,8 @@ export class WardrobeDatabase {
       is_windproof: item.isWindproof ? 1 : 0,
       is_waterproof: item.isWaterproof ? 1 : 0,
       image_path: item.imagePath,
+      raw_image_path: item.rawImagePath,
+      is_cutout: item.isCutout ? 1 : 0,
       brand: item.brand,
       notes: item.notes,
       laundry_status: item.laundryStatus,
@@ -189,6 +204,10 @@ export class WardrobeDatabase {
         item.isWindproof = resultSet.getLong(resultSet.getColumnIndex('is_windproof')) === 1;
         item.isWaterproof = resultSet.getLong(resultSet.getColumnIndex('is_waterproof')) === 1;
         item.imagePath = resultSet.getString(resultSet.getColumnIndex('image_path'));
+        const rawIdx: number = resultSet.getColumnIndex('raw_image_path');
+        item.rawImagePath = rawIdx >= 0 ? resultSet.getString(rawIdx) : '';
+        const cutoutIdx: number = resultSet.getColumnIndex('is_cutout');
+        item.isCutout = cutoutIdx >= 0 ? resultSet.getLong(cutoutIdx) === 1 : false;
         item.brand = resultSet.getString(resultSet.getColumnIndex('brand'));
         item.notes = resultSet.getString(resultSet.getColumnIndex('notes'));
         item.laundryStatus = parseLaundrySafe(resultSet.getString(resultSet.getColumnIndex('laundry_status')));

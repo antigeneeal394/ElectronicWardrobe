@@ -1,7 +1,10 @@
+import { promptAction } from '@kit.ArkUI';
 import { ClothingItem, formatWarmth } from '../model/ClothingModels';
 import { OCCASION_OPTIONS, OutfitSelection, SavedOutfit } from '../model/OutfitModels';
 import { ThermalPreference } from '../model/WeatherModels';
+import { UserAvatarProfile } from '../model/AvatarModels';
 import { resolveSelectionItems } from '../engine/OutfitRecommender';
+import { ImageStorageService } from '../service/ImageStorageService';
 
 interface ThermalPrefOption {
   pref: ThermalPreference;
@@ -16,7 +19,7 @@ const THERMAL_PREF_OPTIONS: ThermalPrefOption[] = [
 ];
 
 /**
- * Tab 4：已保存穿搭库 + 离线设置与本地数据管理页
+ * Tab 4：已保存穿搭库 + 真人头像抠图管理 + 离线设置与本地数据管理页
  */
 @Component
 export struct OutfitsAndSettingsView {
@@ -26,17 +29,66 @@ export struct OutfitsAndSettingsView {
   @Prop thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
   @Prop isRdbPersistent: boolean = true;
   @Prop cachedWeatherCities: number = 0;
+  @Prop avatarProfile: UserAvatarProfile = new UserAvatarProfile();
+  @Prop isBatchCutting: boolean = false;
 
   onLoadOutfitToBuilder: (selection: OutfitSelection) => void = () => {};
   onWearSavedOutfit: (outfit: SavedOutfit) => void = () => {};
   onDeleteSavedOutfit: (outfitId: string) => void = () => {};
   onToggleOfflineOnly: (enabled: boolean) => void = () => {};
   onChangeThermalPreference: (pref: ThermalPreference) => void = () => {};
+  onOpenAvatarStudio: () => void = () => {};
+  onBatchCutoutPhotos: () => void = () => {};
   onExportOfflineBackup: () => void = () => {};
   onImportOfflineBackup: () => void = () => {};
   onSeedDemoData: () => void = () => {};
 
   @State occasionFilter: string = '全部';
+
+  private getAvatarUri(): string {
+    if (this.avatarProfile.faceCutoutPath.length === 0) {
+      return '';
+    }
+    return ImageStorageService.getInstance().resolveDisplayUri(this.avatarProfile.faceCutoutPath);
+  }
+
+  private getCutoutGarmentCount(): number {
+    let count: number = 0;
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].isCutout && this.items[i].imagePath.length > 0) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private getPendingCutoutCount(): number {
+    let count: number = 0;
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].imagePath.length > 0 && !this.items[i].isCutout) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private async confirmDeleteOutfit(outfit: SavedOutfit): Promise<void> {
+    try {
+      const res: promptAction.ShowDialogSuccessResponse = await this.getUIContext().getPromptAction().showDialog({
+        title: '删除穿搭方案',
+        message: `确定删除「${outfit.name}」吗？（不会删除衣柜里的单品）`,
+        buttons: [
+          { text: '取消', color: '#6E6A63' },
+          { text: '删除', color: '#C4473A' }
+        ]
+      });
+      if (res.index === 1) {
+        this.onDeleteSavedOutfit(outfit.id);
+      }
+    } catch (_err) {
+      // 用户关闭弹窗时不误删
+    }
+  }
 
   private getFilteredOutfits(): SavedOutfit[] {
     if (this.occasionFilter === '全部') {
@@ -68,6 +120,78 @@ export struct OutfitsAndSettingsView {
           .fontWeight(FontWeight.Bold)
           .fontColor('#1F1D1A')
           .width('100%')
+
+        // 0. 真人头像抠脸与衣物自动抠图工作台入口卡片
+        Column({ space: 12 }) {
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              if (this.getAvatarUri().length > 0) {
+                Image(this.getAvatarUri())
+                  .width(50)
+                  .height(54)
+                  .objectFit(ImageFit.Contain)
+              } else {
+                Text('👩').fontSize(26)
+              }
+            }
+            .width(56)
+            .height(56)
+            .backgroundColor('#FAF6EE')
+            .borderRadius(16)
+            .border({ width: 1, color: '#EAE2D6' })
+            .onClick(() => this.onOpenAvatarStudio())
+
+            Column({ space: 3 }) {
+              Text('真人试衣头像 · 端侧离线抠图')
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#1F1D1A')
+              Text(this.getAvatarUri().length > 0
+                ? `已抠出真人头像 · 已抠图衣物 ${this.getCutoutGarmentCount()} 件`
+                : `上传照片自动抠脸试穿 · 已抠图衣物 ${this.getCutoutGarmentCount()} 件`)
+                .fontSize(11)
+                .fontColor('#7D7870')
+                .lineHeight(16)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 8 }) {
+            Button(this.getAvatarUri().length > 0 ? '👩 更换 / 微调头像' : '📷 上传真人头像抠脸', { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(38)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#C86D51')
+              .borderRadius(12)
+              .onClick(() => this.onOpenAvatarStudio())
+
+            Button(
+              this.isBatchCutting
+                ? '批量抠图中...'
+                : (this.getPendingCutoutCount() > 0 ? `✨ 补抠 ${this.getPendingCutoutCount()} 件` : '✨ 检查补抠'),
+              { type: ButtonType.Normal }
+            )
+              .height(38)
+              .fontSize(12)
+              .fontColor('#2B7A67')
+              .backgroundColor('#E6F5F0')
+              .borderRadius(12)
+              .padding({ left: 12, right: 12 })
+              .enabled(!this.isBatchCutting)
+              .onClick(() => this.onBatchCutoutPhotos())
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor('#FFFFFF')
+        .borderRadius(18)
+        .border({ width: 1, color: '#ECE7DF' })
 
         // 1. 已保存搭配库
         Column({ space: 10 }) {
@@ -103,7 +227,7 @@ export struct OutfitsAndSettingsView {
                   .onClick(() => {
                     this.occasionFilter = occ;
                   })
-              }, (occ: string) => occ)
+              }, (occ: string) => `${occ}_${this.occasionFilter === occ ? 1 : 0}`)
             }
           }
           .scrollable(ScrollDirection.Horizontal)
@@ -116,7 +240,7 @@ export struct OutfitsAndSettingsView {
               Text('暂无保存的穿搭方案')
                 .fontSize(14)
                 .fontColor('#7D7870')
-              Text('在「搭配台」挑选满意衣物后点击保存，即可建立个人离线灵感库')
+              Text('在「试衣搭配」挑选满意衣物后点击保存，即可建立个人离线灵感库')
                 .fontSize(12)
                 .fontColor('#9C968C')
             }
@@ -378,7 +502,9 @@ export struct OutfitsAndSettingsView {
           .backgroundColor('#FDECEB')
           .borderRadius(10)
           .padding({ left: 12, right: 12 })
-          .onClick(() => this.onDeleteSavedOutfit(outfit.id))
+          .onClick(() => {
+            this.confirmDeleteOutfit(outfit);
+          })
       }
       .width('100%')
     }

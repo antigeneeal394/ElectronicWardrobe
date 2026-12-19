@@ -7,12 +7,13 @@ import { BusinessError } from '@kit.BasicServicesKit';
 const DOMAIN: number = 0x1004;
 const TAG: string = 'ImageStorageService';
 const IMAGE_SUBDIR: string = 'clothing_images';
+const AVATAR_SUBDIR: string = 'avatar';
 const BACKUP_SUBDIR: string = 'backups';
 
 /**
  * 本地离线图片与备份文件管理服务：
  * - 通过系统安全 PhotoViewPicker 选图/拍照（无需申请敏感存储权限）
- * - 自动复制到应用私有沙箱 filesDir，确保断网及原相册删除后仍可长期离线展示
+ * - 自动复制到应用私有沙箱 filesDir（clothing_images / avatar / backups），确保断网与删除相册原图后仍可展示
  */
 export class ImageStorageService {
   private static instance: ImageStorageService | null = null;
@@ -28,7 +29,12 @@ export class ImageStorageService {
   init(context: common.Context): void {
     this.filesDir = context.filesDir;
     this.ensureDirExists(`${this.filesDir}/${IMAGE_SUBDIR}`);
+    this.ensureDirExists(`${this.filesDir}/${AVATAR_SUBDIR}`);
     this.ensureDirExists(`${this.filesDir}/${BACKUP_SUBDIR}`);
+  }
+
+  isReady(): boolean {
+    return this.filesDir.length > 0;
   }
 
   private ensureDirExists(dirPath: string): void {
@@ -43,10 +49,20 @@ export class ImageStorageService {
   }
 
   /**
-   * 调起系统相册/相机选择器选择单张衣物照片并持久化到离线沙箱
-   * @returns 沙箱内相对路径（例如 clothing_images/item_1700000_123.jpg），取消时返回空字符串
+   * 调起系统相册/相机选择器选择单张衣物原图并持久化到离线沙箱
    */
   async pickAndPersistClothingImage(): Promise<string> {
+    return this.pickAndPersistImage(IMAGE_SUBDIR, 'raw');
+  }
+
+  /**
+   * 调起系统相册/相机选择器选择真人头像原图并持久化到离线沙箱
+   */
+  async pickAndPersistPortraitImage(): Promise<string> {
+    return this.pickAndPersistImage(AVATAR_SUBDIR, 'portrait');
+  }
+
+  private async pickAndPersistImage(subDir: string, prefix: string): Promise<string> {
     try {
       const options: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
       options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
@@ -59,22 +75,22 @@ export class ImageStorageService {
         return '';
       }
       const sourceUri: string = selectResult.photoUris[0];
-      return this.copyUriToSandbox(sourceUri);
+      return this.copyUriToSandbox(sourceUri, subDir, prefix);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
-      hilog.error(DOMAIN, TAG, 'pickAndPersistClothingImage failed: %{public}s', error.message);
+      hilog.error(DOMAIN, TAG, 'pickAndPersistImage failed: %{public}s', error.message);
       return '';
     }
   }
 
-  private copyUriToSandbox(sourceUri: string): string {
+  private copyUriToSandbox(sourceUri: string, subDir: string, prefix: string): string {
     if (this.filesDir.length === 0) {
       return '';
     }
-    const targetDir: string = `${this.filesDir}/${IMAGE_SUBDIR}`;
+    const targetDir: string = `${this.filesDir}/${subDir}`;
     this.ensureDirExists(targetDir);
     const randNum: number = Math.floor(Math.random() * 100000);
-    const relativePath: string = `${IMAGE_SUBDIR}/item_${Date.now()}_${randNum}.jpg`;
+    const relativePath: string = `${subDir}/${prefix}_${Date.now()}_${randNum}.jpg`;
     const destPath: string = `${this.filesDir}/${relativePath}`;
 
     let srcFile: fileIo.File | null = null;
@@ -98,6 +114,29 @@ export class ImageStorageService {
   }
 
   /**
+   * 为自动抠图产物生成沙箱相对路径，并确保目录已创建
+   */
+  buildCutoutOutputRelativePath(isAvatar: boolean): string {
+    const subDir: string = isAvatar ? AVATAR_SUBDIR : IMAGE_SUBDIR;
+    const prefix: string = isAvatar ? 'face_cutout' : 'cutout';
+    if (this.filesDir.length > 0) {
+      this.ensureDirExists(`${this.filesDir}/${subDir}`);
+    }
+    const randNum: number = Math.floor(Math.random() * 100000);
+    return `${subDir}/${prefix}_${Date.now()}_${randNum}.png`;
+  }
+
+  /**
+   * 获取沙箱相对路径对应的真实文件系统绝对路径
+   */
+  getAbsolutePath(relativePath: string): string {
+    if (relativePath.length === 0 || this.filesDir.length === 0) {
+      return '';
+    }
+    return relativePath.startsWith('/') ? relativePath : `${this.filesDir}/${relativePath}`;
+  }
+
+  /**
    * 将沙箱相对路径转为 ArkUI Image 组件可直接加载的本地文件 URI
    */
   resolveDisplayUri(relativePath: string): string {
@@ -107,7 +146,7 @@ export class ImageStorageService {
     if (relativePath.startsWith('file://')) {
       return relativePath;
     }
-    const fullPath: string = relativePath.startsWith('/') ? relativePath : `${this.filesDir}/${relativePath}`;
+    const fullPath: string = this.getAbsolutePath(relativePath);
     try {
       if (!fileIo.accessSync(fullPath)) {
         return '';
@@ -119,13 +158,13 @@ export class ImageStorageService {
   }
 
   /**
-   * 删除衣物时同步清理沙箱中的离线照片
+   * 删除沙箱中的衣物或头像离线图片
    */
   deleteClothingImage(relativePath: string): void {
     if (relativePath.length === 0 || this.filesDir.length === 0) {
       return;
     }
-    const fullPath: string = relativePath.startsWith('/') ? relativePath : `${this.filesDir}/${relativePath}`;
+    const fullPath: string = this.getAbsolutePath(relativePath);
     try {
       if (fileIo.accessSync(fullPath)) {
         fileIo.unlinkSync(fullPath);

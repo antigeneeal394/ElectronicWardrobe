@@ -20,6 +20,8 @@ export interface SerializedClothingItem {
   isWindproof: boolean;
   isWaterproof: boolean;
   imagePath: string;
+  rawImagePath?: string;
+  isCutout?: boolean;
   brand: string;
   notes: string;
   laundryStatus: string;
@@ -147,6 +149,8 @@ export function serializeWardrobeBackup(items: ClothingItem[], outfits: SavedOut
       isWindproof: it.isWindproof,
       isWaterproof: it.isWaterproof,
       imagePath: it.imagePath,
+      rawImagePath: it.rawImagePath,
+      isCutout: it.isCutout,
       brand: it.brand,
       notes: it.notes,
       laundryStatus: it.laundryStatus,
@@ -183,7 +187,7 @@ export function serializeWardrobeBackup(items: ClothingItem[], outfits: SavedOut
   }
 
   const payload: WardrobeBackupPayload = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: Date.now(),
     items: sItems,
     outfits: sOutfits
@@ -210,6 +214,8 @@ export function deserializeWardrobeBackup(jsonText: string): DeserializedBackup 
         it.isWindproof = raw.isWindproof ?? false;
         it.isWaterproof = raw.isWaterproof ?? false;
         it.imagePath = raw.imagePath ?? '';
+        it.rawImagePath = raw.rawImagePath ?? '';
+        it.isCutout = raw.isCutout ?? false;
         it.brand = raw.brand ?? '';
         it.notes = raw.notes ?? '';
         it.laundryStatus = parseLaundrySafe(raw.laundryStatus);

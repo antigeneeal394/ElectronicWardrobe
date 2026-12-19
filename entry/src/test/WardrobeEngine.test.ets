@@ -36,6 +36,26 @@ import {
   parseOpenMeteoResponse,
   resolveOfflineCachedWeatherForToday
 } from '../main/ets/service/WeatherParser';
+import {
+  BodyStyle,
+  clampFaceOffsetY,
+  clampFaceScale,
+  deserializeAvatarProfile,
+  serializeAvatarProfile,
+  StageBackdrop,
+  UserAvatarProfile
+} from '../main/ets/model/AvatarModels';
+import {
+  applyHeadAndChinMaskRgba,
+  BackgroundRemovalResult,
+  computeFaceCropRect,
+  computeOpaqueBoundingBox,
+  computeTargetDecodeSize,
+  PixelRect,
+  PixelSize,
+  removeSolidBackgroundRgba,
+  translateCropRectToSubImage
+} from '../main/ets/engine/CutoutProcessor';
 
 export default function wardrobeEngineTest(): void {
   describe('WardrobeThermalAndOfflineEngineTest', () => {
@@ -89,6 +109,9 @@ export default function wardrobeEngineTest(): void {
 
     it('supports_layering_bonus_and_offline_backup_roundtrip', 0, () => {
       const items: ClothingItem[] = createDemoWardrobeItems();
+      items[0].imagePath = 'clothing_images/cutout_demo.png';
+      items[0].rawImagePath = 'clothing_images/raw_demo.jpg';
+      items[0].isCutout = true;
       const outfits = createDemoSavedOutfits(items);
       const winterChosen: ClothingItem[] = resolveSelectionItems(outfits[1].selection, items);
       const breakdown = calculateOutfitWarmth(winterChosen);
@@ -107,6 +130,8 @@ export default function wardrobeEngineTest(): void {
       if (restored !== null) {
         expect(restored.items.length).assertEqual(items.length);
         expect(restored.outfits.length).assertEqual(outfits.length);
+        expect(restored.items[0].rawImagePath).assertEqual('clothing_images/raw_demo.jpg');
+        expect(restored.items[0].isCutout).assertTrue();
       }
     });
 
@@ -136,6 +161,85 @@ export default function wardrobeEngineTest(): void {
       const recs: RecommendedOutfit[] = recommendOutfits(items, snow, ThermalPreference.STANDARD, 2);
       expect(recs.length > 0).assertTrue();
       expect(recs[0].selection.outerwearId !== 'seed_outer_5').assertTrue();
+    });
+
+    it('serializes_avatar_profile_and_clamps_face_transforms', 0, () => {
+      expect(clampFaceScale(2.5)).assertEqual(1.3);
+      expect(clampFaceScale(0.2)).assertEqual(0.8);
+      expect(clampFaceOffsetY(40)).assertEqual(16);
+      expect(clampFaceOffsetY(-40)).assertEqual(-16);
+
+      const profile = new UserAvatarProfile();
+      profile.faceCutoutPath = 'avatar/face_cutout_1.png';
+      profile.rawPortraitPath = 'avatar/portrait_1.jpg';
+      profile.faceScale = 1.15;
+      profile.faceOffsetY = -6;
+      profile.bodyStyle = BodyStyle.TALL;
+      profile.backdrop = StageBackdrop.SOFT_SAGE;
+
+      const restored: UserAvatarProfile = deserializeAvatarProfile(serializeAvatarProfile(profile));
+      expect(restored.faceCutoutPath).assertEqual('avatar/face_cutout_1.png');
+      expect(restored.faceScale).assertEqual(1.15);
+      expect(restored.faceOffsetY).assertEqual(-6);
+      expect(restored.bodyStyle).assertEqual(BodyStyle.TALL);
+      expect(restored.backdrop).assertEqual(StageBackdrop.SOFT_SAGE);
+    });
+
+    it('extracts_garment_foreground_and_applies_head_cutout_mask', 0, () => {
+      const scaled: PixelSize = computeTargetDecodeSize(3000, 1500, 768);
+      expect(scaled.width).assertEqual(768);
+      expect(scaled.height).assertEqual(384);
+
+      const faceCrop: PixelRect = computeFaceCropRect(800, 1000, 300, 260, 200, 220, true);
+      expect(faceCrop.x < 300).assertTrue();
+      expect(faceCrop.y < 260).assertTrue();
+      expect(faceCrop.width > 200).assertTrue();
+
+      const alignedSub: PixelRect = translateCropRectToSubImage(faceCrop, 800, 1000, 500, 850, 150, 100);
+      expect(alignedSub.x).assertEqual(faceCrop.x - 150);
+      expect(alignedSub.y).assertEqual(faceCrop.y - 100);
+
+      // Build 40x40 image: white background + dark jacket centered with white logo inside
+      const w: number = 40;
+      const h: number = 40;
+      const rgba = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const p: number = (y * w + x) * 4;
+          const insideGarment: boolean = x >= 10 && x < 30 && y >= 8 && y < 32;
+          const insideLogo: boolean = x >= 18 && x < 22 && y >= 18 && y < 22;
+          if (insideGarment && !insideLogo) {
+            rgba[p] = 45;
+            rgba[p + 1] = 70;
+            rgba[p + 2] = 110;
+          } else {
+            rgba[p] = 248;
+            rgba[p + 1] = 248;
+            rgba[p + 2] = 246;
+          }
+          rgba[p + 3] = 255;
+        }
+      }
+
+      const bgRes: BackgroundRemovalResult = removeSolidBackgroundRgba(rgba, w, h, 36);
+      expect(bgRes.applied).assertTrue();
+      expect(rgba[3]).assertEqual(0); // outer corner removed
+      expect(rgba[(20 * w + 20) * 4 + 3]).assertEqual(255); // interior white highlight preserved!
+      expect(bgRes.bounds.width < w).assertTrue();
+
+      // Head & chin mask cuts bottom corners while preserving center face
+      const faceBuf = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        faceBuf[i * 4] = 210;
+        faceBuf[i * 4 + 1] = 165;
+        faceBuf[i * 4 + 2] = 140;
+        faceBuf[i * 4 + 3] = 255;
+      }
+      const headBounds: PixelRect = applyHeadAndChinMaskRgba(faceBuf, w, h, true, 36);
+      expect(faceBuf[((h - 1) * w + 0) * 4 + 3]).assertEqual(0);
+      expect(faceBuf[(Math.floor(h / 2) * w + Math.floor(w / 2)) * 4 + 3]).assertEqual(255);
+      const tight: PixelRect = computeOpaqueBoundingBox(faceBuf, w, h, 16, 0.02);
+      expect(tight.width).assertEqual(headBounds.width);
     });
   });
 }
