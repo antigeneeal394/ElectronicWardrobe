@@ -725,10 +725,12 @@ export struct AddEditClothingSheet {
             Flex({ wrap: FlexWrap.Wrap }) {
               ForEach(COLOR_META_LIST, (cm: ColorMeta) => {
                 Row({ space: 5 }) {
-                  Circle({ width: 14, height: 14 })
-                    .fill(cm.hex)
-                    .stroke('#00000026')
-                    .strokeWidth(1)
+                  Row()
+                    .width(14)
+                    .height(14)
+                    .borderRadius(7)
+                    .backgroundColor(cm.hex)
+                    .border({ width: 1, color: '#00000026' })
                   Text(cm.label)
                     .fontSize(12)
                     .fontColor(this.color === cm.color ? '#C86D51' : '#4E4A44')
@@ -742,7 +744,7 @@ export struct AddEditClothingSheet {
                 .onClick(() => {
                   this.color = cm.color;
                 })
-              }, (cm: ColorMeta) => cm.color)
+              }, (cm: ColorMeta) => `${cm.color}_${this.color === cm.color ? 1 : 0}`)
             }
             .width('100%')
 

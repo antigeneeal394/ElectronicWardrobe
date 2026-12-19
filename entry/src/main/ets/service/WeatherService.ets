@@ -159,6 +159,9 @@ export class WeatherService {
    * 可选定位：获取大致位置并从离线城市坐标库匹配最近城市（拒绝授权或无GPS时静默返回 null）
    */
   async detectNearestCity(context: common.UIAbilityContext): Promise<CityPreset | null> {
+    if (!canIUse('SystemCapability.Location.Location.Core')) {
+      return null;
+    }
     try {
       const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
       const permissions: Permissions[] = ['ohos.permission.APPROXIMATELY_LOCATION'];

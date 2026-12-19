@@ -332,7 +332,7 @@ export struct VirtualTryOnStage {
 
   @Builder
   UpperGarmentSwipeSlot(heroItem: ClothingItem | null, companionItem: ClothingItem | null) {
-    Stack({ alignContent: Alignment.BottomCenter }) {
+    Stack({ alignContent: Alignment.Bottom }) {
       // 柔和上半身人台底影
       Column()
         .width(getBodyStyleMeta(this.avatarProfile.bodyStyle).shoulderWidth)
@@ -454,7 +454,7 @@ export struct VirtualTryOnStage {
 
   @Builder
   BottomGarmentSwipeSlot(bottomItem: ClothingItem | null) {
-    Stack({ alignContent: Alignment.BottomCenter }) {
+    Stack({ alignContent: Alignment.Bottom }) {
       if (bottomItem !== null) {
         Column() {
           if (this.getResolvedUri(bottomItem.imagePath).length > 0) {
@@ -653,10 +653,12 @@ export struct VirtualTryOnStage {
       Text(getCategoryMeta(item.category).iconText)
         .fontSize(32)
       Row({ space: 4 }) {
-        Circle({ width: 8, height: 8 })
-          .fill(getColorMeta(item.color).hex)
-          .stroke('#00000022')
-          .strokeWidth(1)
+        Row()
+          .width(8)
+          .height(8)
+          .borderRadius(4)
+          .backgroundColor(getColorMeta(item.color).hex)
+          .border({ width: 1, color: '#00000022' })
         Text(`${getColorMeta(item.color).label} · ${item.material}`)
           .fontSize(10)
           .fontColor('#4E4A44')

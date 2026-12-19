@@ -222,11 +222,20 @@ export class WardrobeDatabase {
       const error: BusinessError = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'getAllClothingItems failed: %{public}s', error.message);
     } finally {
-      if (resultSet !== null) {
-        resultSet.close();
-      }
+      this.safeCloseResultSet(resultSet);
     }
     return items;
+  }
+
+  private safeCloseResultSet(resultSet: relationalStore.ResultSet | null): void {
+    if (resultSet === null) {
+      return;
+    }
+    try {
+      resultSet.close();
+    } catch (_err) {
+      // ignore close errors
+    }
   }
 
   async upsertClothingItem(item: ClothingItem): Promise<void> {
@@ -239,12 +248,17 @@ export class WardrobeDatabase {
       }
       return;
     }
-    const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('clothing_items');
-    predicates.equalTo('id', item.id);
-    const bucket: relationalStore.ValuesBucket = this.itemToBucket(item);
-    const updatedRows: number = await this.store.update(bucket, predicates);
-    if (updatedRows === 0) {
-      await this.store.insert('clothing_items', bucket);
+    try {
+      const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('clothing_items');
+      predicates.equalTo('id', item.id);
+      const bucket: relationalStore.ValuesBucket = this.itemToBucket(item);
+      const updatedRows: number = await this.store.update(bucket, predicates);
+      if (updatedRows === 0) {
+        await this.store.insert('clothing_items', bucket);
+      }
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'upsertClothingItem failed: %{public}s', error.message);
     }
   }
 
@@ -253,9 +267,14 @@ export class WardrobeDatabase {
       this.memoryItems = this.memoryItems.filter((x: ClothingItem) => x.id !== itemId);
       return;
     }
-    const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('clothing_items');
-    predicates.equalTo('id', itemId);
-    await this.store.delete(predicates);
+    try {
+      const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('clothing_items');
+      predicates.equalTo('id', itemId);
+      await this.store.delete(predicates);
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'deleteClothingItem failed: %{public}s', error.message);
+    }
   }
 
   async getAllSavedOutfits(): Promise<SavedOutfit[]> {
@@ -295,9 +314,7 @@ export class WardrobeDatabase {
       const error: BusinessError = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'getAllSavedOutfits failed: %{public}s', error.message);
     } finally {
-      if (resultSet !== null) {
-        resultSet.close();
-      }
+      this.safeCloseResultSet(resultSet);
     }
     return outfits;
   }
@@ -312,12 +329,17 @@ export class WardrobeDatabase {
       }
       return;
     }
-    const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('saved_outfits');
-    predicates.equalTo('id', outfit.id);
-    const bucket: relationalStore.ValuesBucket = this.outfitToBucket(outfit);
-    const updatedRows: number = await this.store.update(bucket, predicates);
-    if (updatedRows === 0) {
-      await this.store.insert('saved_outfits', bucket);
+    try {
+      const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('saved_outfits');
+      predicates.equalTo('id', outfit.id);
+      const bucket: relationalStore.ValuesBucket = this.outfitToBucket(outfit);
+      const updatedRows: number = await this.store.update(bucket, predicates);
+      if (updatedRows === 0) {
+        await this.store.insert('saved_outfits', bucket);
+      }
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'upsertSavedOutfit failed: %{public}s', error.message);
     }
   }
 
@@ -326,9 +348,14 @@ export class WardrobeDatabase {
       this.memoryOutfits = this.memoryOutfits.filter((x: SavedOutfit) => x.id !== outfitId);
       return;
     }
-    const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('saved_outfits');
-    predicates.equalTo('id', outfitId);
-    await this.store.delete(predicates);
+    try {
+      const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('saved_outfits');
+      predicates.equalTo('id', outfitId);
+      await this.store.delete(predicates);
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'deleteSavedOutfit failed: %{public}s', error.message);
+    }
   }
 
   async saveWeatherCache(weather: WeatherInfo): Promise<void> {
@@ -337,16 +364,21 @@ export class WardrobeDatabase {
       this.memoryWeatherMap.set(weather.cityName, weather.clone());
       return;
     }
-    const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('weather_cache');
-    predicates.equalTo('city_name', weather.cityName);
-    const bucket: relationalStore.ValuesBucket = {
-      city_name: weather.cityName,
-      payload_json: json,
-      updated_at: weather.updatedAt
-    };
-    const updatedRows: number = await this.store.update(bucket, predicates);
-    if (updatedRows === 0) {
-      await this.store.insert('weather_cache', bucket);
+    try {
+      const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('weather_cache');
+      predicates.equalTo('city_name', weather.cityName);
+      const bucket: relationalStore.ValuesBucket = {
+        city_name: weather.cityName,
+        payload_json: json,
+        updated_at: weather.updatedAt
+      };
+      const updatedRows: number = await this.store.update(bucket, predicates);
+      if (updatedRows === 0) {
+        await this.store.insert('weather_cache', bucket);
+      }
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'saveWeatherCache failed: %{public}s', error.message);
     }
   }
 
@@ -368,9 +400,7 @@ export class WardrobeDatabase {
       const error: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'getWeatherCache warning: %{public}s', error.message);
     } finally {
-      if (resultSet !== null) {
-        resultSet.close();
-      }
+      this.safeCloseResultSet(resultSet);
     }
     return null;
   }
@@ -387,9 +417,7 @@ export class WardrobeDatabase {
     } catch (_err) {
       return 0;
     } finally {
-      if (resultSet !== null) {
-        resultSet.close();
-      }
+      this.safeCloseResultSet(resultSet);
     }
   }
 }

@@ -566,10 +566,12 @@ export struct OutfitBuilderView {
         Column({ space: 3 }) {
           if (this.findItemById(getSelectionSlotId(this.selection, cat)) !== null) {
             Row({ space: 5 }) {
-              Circle({ width: 9, height: 9 })
-                .fill(getColorMeta((this.findItemById(getSelectionSlotId(this.selection, cat)) as ClothingItem).color).hex)
-                .stroke('#00000022')
-                .strokeWidth(1)
+              Row()
+                .width(9)
+                .height(9)
+                .borderRadius(4.5)
+                .backgroundColor(getColorMeta((this.findItemById(getSelectionSlotId(this.selection, cat)) as ClothingItem).color).hex)
+                .border({ width: 1, color: '#00000022' })
               Text((this.findItemById(getSelectionSlotId(this.selection, cat)) as ClothingItem).name)
                 .fontSize(14)
                 .fontWeight(FontWeight.Medium)

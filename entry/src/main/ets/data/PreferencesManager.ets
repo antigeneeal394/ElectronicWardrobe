@@ -103,57 +103,93 @@ export class PreferencesManager {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(KEY_OFFLINE_ONLY, enabled);
-    await this.prefs.flush();
+    try {
+      await this.prefs.put(KEY_OFFLINE_ONLY, enabled);
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'setOfflineOnlyMode warning: %{public}s', error.message);
+    }
   }
 
   async setThermalPreference(pref: ThermalPreference): Promise<void> {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(KEY_THERMAL_PREF, pref);
-    await this.prefs.flush();
+    try {
+      await this.prefs.put(KEY_THERMAL_PREF, pref);
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'setThermalPreference warning: %{public}s', error.message);
+    }
   }
 
   async setSelectedCity(city: CityPreset): Promise<void> {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(KEY_CITY_NAME, city.name);
-    await this.prefs.put(KEY_CITY_LAT, city.latitude);
-    await this.prefs.put(KEY_CITY_LON, city.longitude);
-    await this.prefs.flush();
+    try {
+      await this.prefs.put(KEY_CITY_NAME, city.name);
+      await this.prefs.put(KEY_CITY_LAT, city.latitude);
+      await this.prefs.put(KEY_CITY_LON, city.longitude);
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'setSelectedCity warning: %{public}s', error.message);
+    }
   }
 
   async setHasSeededDemo(seeded: boolean): Promise<void> {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(KEY_SEEDED_DEMO, seeded);
-    await this.prefs.flush();
+    try {
+      await this.prefs.put(KEY_SEEDED_DEMO, seeded);
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'setHasSeededDemo warning: %{public}s', error.message);
+    }
   }
 
   async saveManualWeatherJson(json: string): Promise<void> {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(KEY_MANUAL_WEATHER, json);
-    await this.prefs.flush();
+    try {
+      await this.prefs.put(KEY_MANUAL_WEATHER, json);
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'saveManualWeatherJson warning: %{public}s', error.message);
+    }
   }
 
   async loadManualWeatherJson(): Promise<string> {
     if (this.prefs === null) {
       return '';
     }
-    const val: preferences.ValueType = await this.prefs.get(KEY_MANUAL_WEATHER, '');
-    return val as string;
+    try {
+      const val: preferences.ValueType = await this.prefs.get(KEY_MANUAL_WEATHER, '');
+      return val as string;
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'loadManualWeatherJson warning: %{public}s', error.message);
+      return '';
+    }
   }
 
   async saveAvatarProfile(profile: UserAvatarProfile): Promise<void> {
     if (this.prefs === null) {
       return;
     }
-    await this.prefs.put(KEY_AVATAR_PROFILE, serializeAvatarProfile(profile));
-    await this.prefs.flush();
+    try {
+      await this.prefs.put(KEY_AVATAR_PROFILE, serializeAvatarProfile(profile));
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'saveAvatarProfile warning: %{public}s', error.message);
+    }
   }
 }

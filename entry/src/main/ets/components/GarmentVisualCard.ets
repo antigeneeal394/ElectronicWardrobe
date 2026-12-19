@@ -76,10 +76,12 @@ export struct GarmentVisualCard {
             .margin({ bottom: this.compact ? 2 : 6 })
 
           Row({ space: 4 }) {
-            Circle({ width: 9, height: 9 })
-              .fill(this.getColor().hex)
-              .stroke('#00000022')
-              .strokeWidth(1)
+            Row()
+              .width(9)
+              .height(9)
+              .borderRadius(4.5)
+              .backgroundColor(this.getColor().hex)
+              .border({ width: 1, color: '#00000022' })
             Text(this.getColor().label)
               .fontSize(this.compact ? 10 : 11)
               .fontColor('#4D4943')
