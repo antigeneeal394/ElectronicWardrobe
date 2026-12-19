@@ -23,9 +23,11 @@ const KEY_SEEDED_DEMO: string = 'has_seeded_demo';
 const KEY_MANUAL_WEATHER: string = 'manual_weather_json';
 const KEY_AVATAR_PROFILE: string = 'user_avatar_profile_json';
 const KEY_SYSTEM_SYNC_META: string = 'system_sync_meta_json';
+const KEY_AUTO_LOCAL_BACKUP: string = 'auto_local_backup_enabled';
 
 export class UserSettings {
   offlineOnlyMode: boolean = false;
+  autoLocalBackupEnabled: boolean = true;
   thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
   cityName: string = '北京';
   cityLatitude: number = 39.9042;
@@ -90,6 +92,9 @@ export class PreferencesManager {
       const offlineVal: preferences.ValueType = await this.prefs.get(KEY_OFFLINE_ONLY, false);
       settings.offlineOnlyMode = offlineVal as boolean;
 
+      const autoBackupVal: preferences.ValueType = await this.prefs.get(KEY_AUTO_LOCAL_BACKUP, true);
+      settings.autoLocalBackupEnabled = autoBackupVal as boolean;
+
       const prefVal: preferences.ValueType = await this.prefs.get(KEY_THERMAL_PREF, ThermalPreference.STANDARD);
       const prefStr: string = prefVal as string;
       if (prefStr === ThermalPreference.FEEL_COLD) {
@@ -133,6 +138,19 @@ export class PreferencesManager {
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'setOfflineOnlyMode warning: %{public}s', error.message);
+    }
+  }
+
+  async setAutoLocalBackupEnabled(enabled: boolean): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    try {
+      await this.prefs.put(KEY_AUTO_LOCAL_BACKUP, enabled);
+      await this.prefs.flush();
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'setAutoLocalBackupEnabled warning: %{public}s', error.message);
     }
   }
 

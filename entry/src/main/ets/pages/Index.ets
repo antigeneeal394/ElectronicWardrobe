@@ -37,10 +37,19 @@ import { WardrobeDatabase } from '../data/WardrobeDatabase';
 import { PreferencesManager, UserSettings } from '../data/PreferencesManager';
 import { serializeWardrobeBackup } from '../data/WardrobeSerializer';
 import {
+  AvatarRepairOutcome,
+  buildBackupExportFileName,
   cloneSystemSyncMeta,
+  collectBackupImagePaths,
   deserializeSystemBackupManifest,
+  EmbeddedMediaAsset,
+  ItemRepairOutcome,
   parseThermalPreferenceSafe,
+  pickLatestBackupManifest,
+  repairRestoredAvatarProfile,
+  repairRestoredClothingItem,
   RestoredManifestData,
+  serializePortableBackupBundle,
   serializeSystemBackupManifest,
   SystemBackupSettingsSnapshot,
   SystemSyncMeta
@@ -52,7 +61,11 @@ import {
   serializeAvatarProfile,
   UserAvatarProfile
 } from '../model/AvatarModels';
-import { ImageStorageService } from '../service/ImageStorageService';
+import {
+  ExternalFileReadResult,
+  ExternalFileSaveResult,
+  ImageStorageService
+} from '../service/ImageStorageService';
 import { CutoutOutcome, CutoutService } from '../service/CutoutService';
 import { WeatherFetchResult, WeatherService } from '../service/WeatherService';
 import { RecommendView } from '../views/RecommendView';
@@ -77,6 +90,8 @@ enum ActiveSheetType {
 @Component
 struct Index {
   private tabsController: TabsController = new TabsController();
+  private autoBackupTimerId: number = -1;
+  private isRunningAutoBackup: boolean = false;
 
   @State isBooting: boolean = true;
   @State currentTabIndex: number = 0;
@@ -95,11 +110,13 @@ struct Index {
   @State weatherNotice: string = '';
 
   @State offlineOnlyMode: boolean = false;
+  @State autoLocalBackupEnabled: boolean = true;
   @State thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
   @State isRdbPersistent: boolean = false;
   @State cachedWeatherCities: number = 0;
   @State systemSyncMeta: SystemSyncMeta = new SystemSyncMeta();
   @State isPreparingSystemBackup: boolean = false;
+  @State isTransferringExternalBackup: boolean = false;
 
   // 统一底部弹窗管理（避免多 bindSheet 冲突；sheetSessionId 确保快速重开也能刷新表单态）
   @State showSheet: boolean = false;
@@ -111,6 +128,13 @@ struct Index {
 
   aboutToAppear(): void {
     this.bootstrapApp();
+  }
+
+  aboutToDisappear(): void {
+    if (this.autoBackupTimerId !== -1) {
+      clearTimeout(this.autoBackupTimerId);
+      this.autoBackupTimerId = -1;
+    }
   }
 
   private showToastMessage(msg: string): void {
@@ -147,6 +171,7 @@ struct Index {
 
     const settings: UserSettings = await prefs.loadSettings();
     this.offlineOnlyMode = settings.offlineOnlyMode;
+    this.autoLocalBackupEnabled = settings.autoLocalBackupEnabled;
     this.thermalPreference = settings.thermalPreference;
     this.selectedCity = settings.toCityPreset();
     this.userAvatar = cloneUserAvatarProfile(settings.avatarProfile);
@@ -183,6 +208,11 @@ struct Index {
     // 默认将当前天气最佳推荐装入搭配台选择器
     this.applyTopRecommendationToBuilder(false);
     this.isBooting = false;
+
+    // 首次启动且尚无自动快照时静默生成首份本地快照
+    if (this.autoLocalBackupEnabled && this.systemSyncMeta.lastAutoBackupAt === 0 && this.items.length > 0) {
+      this.scheduleAutoLocalSnapshot('initial_boot');
+    }
   }
 
   private async refreshWeatherData(forceRefresh: boolean): Promise<void> {
@@ -253,6 +283,7 @@ struct Index {
     this.closeSheet();
     const cutoutNote: string = item.isCutout && item.imagePath.length > 0 ? '（已自动透明抠图）' : '';
     this.showToastMessage(wasEdit ? `已更新「${item.name}」${cutoutNote}` : `已入库「${item.name}」${cutoutNote}`);
+    this.scheduleAutoLocalSnapshot(wasEdit ? 'clothing_update' : 'clothing_add');
   }
 
   private async handleDeleteClothing(itemId: string): Promise<void> {
@@ -300,6 +331,7 @@ struct Index {
 
     this.closeSheet();
     this.showToastMessage('已删除该衣物');
+    this.scheduleAutoLocalSnapshot('clothing_delete');
   }
 
   private async handleSaveAvatarProfile(profile: UserAvatarProfile): Promise<void> {
@@ -316,6 +348,7 @@ struct Index {
         ? '真人抠脸头像与试衣镜设置已保存'
         : '试衣镜设置已更新'
     );
+    this.scheduleAutoLocalSnapshot('avatar_save');
   }
 
   private async handleBatchCutoutPhotos(): Promise<void> {
@@ -363,6 +396,10 @@ struct Index {
       this.isBatchCutting = false;
     }
 
+    if (successCount > 0) {
+      this.scheduleAutoLocalSnapshot('batch_cutout');
+    }
+
     if (successCount > 0 && failCount === 0) {
       this.showToastMessage(`已完成 ${successCount} 件衣物的离线自动抠图`);
     } else if (successCount > 0) {
@@ -381,6 +418,7 @@ struct Index {
     await WardrobeDatabase.getInstance().upsertClothingItem(updated);
     this.items = await WardrobeDatabase.getInstance().getAllClothingItems();
     this.showToastMessage(updated.laundryStatus === LaundryStatus.CLEAN ? '已标记为可穿' : '已标记为待洗（推荐时自动跳过）');
+    this.scheduleAutoLocalSnapshot('laundry_toggle');
   }
 
   private async handleToggleFavorite(item: ClothingItem): Promise<void> {
@@ -389,6 +427,7 @@ struct Index {
     updated.updatedAt = Date.now();
     await WardrobeDatabase.getInstance().upsertClothingItem(updated);
     this.items = await WardrobeDatabase.getInstance().getAllClothingItems();
+    this.scheduleAutoLocalSnapshot('favorite_toggle');
   }
 
   private handleSlotChange(category: ClothingCategory, itemId: string): void {
@@ -468,6 +507,7 @@ struct Index {
     await db.upsertSavedOutfit(outfit);
     this.savedOutfits = await db.getAllSavedOutfits();
     this.showToastMessage(`已保存搭配「${name}」到本地穿搭库`);
+    this.scheduleAutoLocalSnapshot('outfit_save');
   }
 
   private async handleWearSelection(selection: OutfitSelection): Promise<void> {
@@ -486,6 +526,7 @@ struct Index {
     }
     this.items = await db.getAllClothingItems();
     this.showToastMessage(`已打卡今日穿着（${chosen.length} 件单品穿着次数 +1）`);
+    this.scheduleAutoLocalSnapshot('wear_log');
   }
 
   private async handleWearSavedOutfit(outfit: SavedOutfit): Promise<void> {
@@ -501,6 +542,7 @@ struct Index {
     await WardrobeDatabase.getInstance().deleteSavedOutfit(outfitId);
     this.savedOutfits = await WardrobeDatabase.getInstance().getAllSavedOutfits();
     this.showToastMessage('已删除穿搭方案');
+    this.scheduleAutoLocalSnapshot('outfit_delete');
   }
 
   private async handleSelectCity(city: CityPreset): Promise<void> {
@@ -508,6 +550,7 @@ struct Index {
     await PreferencesManager.getInstance().setSelectedCity(city);
     this.closeSheet();
     await this.refreshWeatherData(true);
+    this.scheduleAutoLocalSnapshot('city_change');
   }
 
   private async handleDetectGpsCity(): Promise<void> {
@@ -536,15 +579,106 @@ struct Index {
   }
 
   private async handleToggleOfflineOnly(enabled: boolean): Promise<void> {
+    if (enabled === this.offlineOnlyMode) {
+      return;
+    }
     this.offlineOnlyMode = enabled;
     await PreferencesManager.getInstance().setOfflineOnlyMode(enabled);
     this.showToastMessage(enabled ? '已开启纯离线模式（不发起网络请求）' : '已关闭纯离线模式（允许按需刷新天气）');
+    this.scheduleAutoLocalSnapshot('offline_mode');
+  }
+
+  private async handleToggleAutoLocalBackup(enabled: boolean): Promise<void> {
+    if (enabled === this.autoLocalBackupEnabled) {
+      return;
+    }
+    this.autoLocalBackupEnabled = enabled;
+    await PreferencesManager.getInstance().setAutoLocalBackupEnabled(enabled);
+    if (enabled) {
+      this.showToastMessage('已开启本地变动静默自动快照（每次改动后自动留底，无需云空间会员）');
+      this.scheduleAutoLocalSnapshot('toggle_on');
+    } else {
+      if (this.autoBackupTimerId !== -1) {
+        clearTimeout(this.autoBackupTimerId);
+        this.autoBackupTimerId = -1;
+      }
+      this.showToastMessage('已关闭本地变动自动快照（仍可手动导出或使用系统备份）');
+    }
   }
 
   private async handleChangeThermalPreference(pref: ThermalPreference): Promise<void> {
     this.thermalPreference = pref;
     await PreferencesManager.getInstance().setThermalPreference(pref);
     this.showToastMessage('个人温感偏好已更新，推荐已实时重算');
+    this.scheduleAutoLocalSnapshot('thermal_pref');
+  }
+
+  private buildCurrentSettingsSnapshot(): SystemBackupSettingsSnapshot {
+    return {
+      offlineOnlyMode: this.offlineOnlyMode,
+      thermalPreference: this.thermalPreference,
+      cityName: this.selectedCity.name,
+      cityLatitude: this.selectedCity.latitude,
+      cityLongitude: this.selectedCity.longitude,
+      hasSeededDemo: true,
+      avatarProfileJson: serializeAvatarProfile(this.userAvatar)
+    };
+  }
+
+  private countCutoutItems(): number {
+    let cutoutCount: number = 0;
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].isCutout && this.items[i].imagePath.length > 0) {
+        cutoutCount += 1;
+      }
+    }
+    return cutoutCount;
+  }
+
+  private scheduleAutoLocalSnapshot(reason: string): void {
+    if (!this.autoLocalBackupEnabled) {
+      return;
+    }
+    if (this.autoBackupTimerId !== -1) {
+      clearTimeout(this.autoBackupTimerId);
+    }
+    this.autoBackupTimerId = setTimeout(() => {
+      this.autoBackupTimerId = -1;
+      this.runSilentAutoSnapshot(reason);
+    }, 1200);
+  }
+
+  private async runSilentAutoSnapshot(reason: string): Promise<void> {
+    if (this.isRunningAutoBackup || !this.autoLocalBackupEnabled) {
+      return;
+    }
+    this.isRunningAutoBackup = true;
+    try {
+      const now: number = Date.now();
+      const settingsSnap: SystemBackupSettingsSnapshot = this.buildCurrentSettingsSnapshot();
+      const manifestJson: string = serializeSystemBackupManifest(
+        this.items,
+        this.savedOutfits,
+        settingsSnap,
+        '1.0.0',
+        `auto_local_${reason}`,
+        now
+      );
+      const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+      imgSvc.writeNamedBackupFile('auto_local_snapshot.json', manifestJson);
+      imgSvc.writeNamedBackupFile('system_backup_manifest.json', manifestJson);
+      await WardrobeDatabase.getInstance().prepareForSystemBackup();
+
+      const cutoutCount: number = this.countCutoutItems();
+      const nextMeta: SystemSyncMeta = cloneSystemSyncMeta(this.systemSyncMeta);
+      nextMeta.lastAutoBackupAt = now;
+      nextMeta.lastAutoBackupSummary = `${this.items.length} 件衣物（${cutoutCount} 件已抠图）· ${this.savedOutfits.length} 套搭配`;
+      this.systemSyncMeta = nextMeta;
+      await PreferencesManager.getInstance().saveSystemSyncMeta(nextMeta);
+      await PreferencesManager.getInstance().flushNow();
+    } finally {
+      this.isRunningAutoBackup = false;
+    }
   }
 
   private async handlePrepareSystemBackupSnapshot(): Promise<void> {
@@ -554,15 +688,7 @@ struct Index {
     this.isPreparingSystemBackup = true;
     try {
       const now: number = Date.now();
-      const settingsSnap: SystemBackupSettingsSnapshot = {
-        offlineOnlyMode: this.offlineOnlyMode,
-        thermalPreference: this.thermalPreference,
-        cityName: this.selectedCity.name,
-        cityLatitude: this.selectedCity.latitude,
-        cityLongitude: this.selectedCity.longitude,
-        hasSeededDemo: true,
-        avatarProfileJson: serializeAvatarProfile(this.userAvatar)
-      };
+      const settingsSnap: SystemBackupSettingsSnapshot = this.buildCurrentSettingsSnapshot();
       const manifestJson: string = serializeSystemBackupManifest(
         this.items,
         this.savedOutfits,
@@ -571,16 +697,12 @@ struct Index {
         'manual_pre_backup',
         now
       );
-      const manifestPath: string = ImageStorageService.getInstance()
-        .writeNamedBackupFile('system_backup_manifest.json', manifestJson);
+      const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+      const manifestPath: string = imgSvc.writeNamedBackupFile('system_backup_manifest.json', manifestJson);
+      imgSvc.writeNamedBackupFile('auto_local_snapshot.json', manifestJson);
       const dbOk: boolean = await WardrobeDatabase.getInstance().prepareForSystemBackup();
 
-      let cutoutCount: number = 0;
-      for (let i = 0; i < this.items.length; i++) {
-        if (this.items[i].isCutout && this.items[i].imagePath.length > 0) {
-          cutoutCount += 1;
-        }
-      }
+      const cutoutCount: number = this.countCutoutItems();
       const nextMeta: SystemSyncMeta = cloneSystemSyncMeta(this.systemSyncMeta);
       nextMeta.lastSystemBackupAt = now;
       nextMeta.lastBackupSummary = `${this.items.length} 件衣物（${cutoutCount} 件已抠图）· ${this.savedOutfits.length} 套搭配`;
@@ -598,38 +720,27 @@ struct Index {
     }
   }
 
-  private handleExportOfflineBackup(): void {
-    const json: string = serializeWardrobeBackup(this.items, this.savedOutfits);
-    const savedPath: string = ImageStorageService.getInstance().writeBackupFile(json);
-    if (savedPath.length > 0) {
-      this.showToastMessage(`已备份 ${this.items.length} 件衣物与 ${this.savedOutfits.length} 套搭配到本地沙箱`);
-    } else {
-      this.showToastMessage('当前预览环境无法写入本地文件');
-    }
-  }
-
-  private async handleImportOfflineBackup(): Promise<void> {
+  private async applyRestoredManifestData(parsed: RestoredManifestData): Promise<number> {
     const imgSvc: ImageStorageService = ImageStorageService.getInstance();
-    let json: string = imgSvc.readBackupFile();
-    if (json.length === 0) {
-      json = imgSvc.readNamedBackupFile('system_backup_manifest.json');
-    }
-    if (json.length === 0) {
-      this.showToastMessage('未找到本地备份文件，请先点击「导出本地备份」或「落盘快照」');
-      return;
-    }
-    const parsed: RestoredManifestData | null = deserializeSystemBackupManifest(json);
-    if (parsed === null) {
-      this.showToastMessage('本地备份文件格式异常');
-      return;
-    }
+    const restoredAssetsCount: number = imgSvc.restoreEmbeddedAssets(parsed.embeddedAssets);
+    const canVerifyFiles: boolean = imgSvc.isReady();
+    const fileExists = (relPath: string): boolean => {
+      return imgSvc.sandboxFileExists(relPath);
+    };
+
     const db: WardrobeDatabase = WardrobeDatabase.getInstance();
     for (let i = 0; i < parsed.items.length; i++) {
-      await db.upsertClothingItem(parsed.items[i]);
+      let toSave: ClothingItem = parsed.items[i];
+      if (canVerifyFiles) {
+        const repaired: ItemRepairOutcome = repairRestoredClothingItem(toSave, fileExists);
+        toSave = repaired.item;
+      }
+      await db.upsertClothingItem(toSave);
     }
     for (let i = 0; i < parsed.outfits.length; i++) {
       await db.upsertSavedOutfit(parsed.outfits[i]);
     }
+
     const prefs: PreferencesManager = PreferencesManager.getInstance();
     if (parsed.items.length > 0) {
       await prefs.setHasSeededDemo(true);
@@ -642,7 +753,11 @@ struct Index {
         latitude: parsed.settings.cityLatitude,
         longitude: parsed.settings.cityLongitude
       };
-      const nextAvatar: UserAvatarProfile = deserializeAvatarProfile(parsed.settings.avatarProfileJson);
+      let nextAvatar: UserAvatarProfile = deserializeAvatarProfile(parsed.settings.avatarProfileJson);
+      if (canVerifyFiles) {
+        const avatarRep: AvatarRepairOutcome = repairRestoredAvatarProfile(nextAvatar, fileExists);
+        nextAvatar = avatarRep.profile;
+      }
       this.offlineOnlyMode = parsed.settings.offlineOnlyMode;
       this.thermalPreference = nextPref;
       this.selectedCity = nextCity;
@@ -652,9 +767,116 @@ struct Index {
       await prefs.setSelectedCity(nextCity);
       await prefs.saveAvatarProfile(nextAvatar);
     }
+
     this.items = await db.getAllClothingItems();
     this.savedOutfits = await db.getAllSavedOutfits();
-    this.showToastMessage(`已恢复 ${parsed.items.length} 件衣物与 ${parsed.outfits.length} 套搭配`);
+    return restoredAssetsCount;
+  }
+
+  private async handleExportToFileManager(): Promise<void> {
+    if (this.isTransferringExternalBackup) {
+      return;
+    }
+    const context: common.UIAbilityContext | undefined = this.getAbilityContext();
+    if (context === undefined) {
+      this.showToastMessage('当前预览环境不支持系统文件管理器，请在真机或模拟器中导出');
+      return;
+    }
+    this.isTransferringExternalBackup = true;
+    try {
+      const now: number = Date.now();
+      const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+      const imagePaths: string[] = collectBackupImagePaths(this.items, this.userAvatar);
+      const embeddedAssets: EmbeddedMediaAsset[] = imgSvc.exportEmbeddedAssets(imagePaths);
+      const settingsSnap: SystemBackupSettingsSnapshot = this.buildCurrentSettingsSnapshot();
+      const bundleJson: string = serializePortableBackupBundle(
+        this.items,
+        this.savedOutfits,
+        settingsSnap,
+        embeddedAssets,
+        '1.0.0',
+        'external_file_picker',
+        now
+      );
+      const suggestedName: string = buildBackupExportFileName(now);
+      const saveRes: ExternalFileSaveResult = await imgSvc.saveTextToExternalDocument(
+        context,
+        suggestedName,
+        bundleJson
+      );
+      if (saveRes.status === 'success') {
+        const nextMeta: SystemSyncMeta = cloneSystemSyncMeta(this.systemSyncMeta);
+        nextMeta.lastExternalExportAt = now;
+        nextMeta.lastExternalExportSummary = `${this.items.length} 件衣物 · ${this.savedOutfits.length} 套搭配 · 内嵌 ${embeddedAssets.length} 张图`;
+        this.systemSyncMeta = nextMeta;
+        await PreferencesManager.getInstance().saveSystemSyncMeta(nextMeta);
+        await PreferencesManager.getInstance().flushNow();
+        this.showToastMessage(`已导出完整备份包（含 ${embeddedAssets.length} 张抠图与头像）到系统文件管理`);
+      } else {
+        this.showToastMessage(saveRes.message);
+      }
+    } finally {
+      this.isTransferringExternalBackup = false;
+    }
+  }
+
+  private async handleImportFromFileManager(): Promise<void> {
+    if (this.isTransferringExternalBackup) {
+      return;
+    }
+    const context: common.UIAbilityContext | undefined = this.getAbilityContext();
+    if (context === undefined) {
+      this.showToastMessage('当前预览环境不支持系统文件管理器，请在真机或模拟器中导入');
+      return;
+    }
+    this.isTransferringExternalBackup = true;
+    try {
+      const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+      const readRes: ExternalFileReadResult = await imgSvc.pickAndReadExternalDocument(context);
+      if (readRes.status !== 'success') {
+        this.showToastMessage(readRes.message);
+        return;
+      }
+      const parsed: RestoredManifestData | null = deserializeSystemBackupManifest(readRes.content);
+      if (parsed === null) {
+        this.showToastMessage('所选文件不是有效的暖衣阁备份文件');
+        return;
+      }
+      const restoredAssets: number = await this.applyRestoredManifestData(parsed);
+      this.applyTopRecommendationToBuilder(false);
+      this.scheduleAutoLocalSnapshot('external_import');
+      const assetNote: string = restoredAssets > 0 ? `及 ${restoredAssets} 张抠图/头像` : '';
+      this.showToastMessage(`已从外部文件导入 ${parsed.items.length} 件衣物、${parsed.outfits.length} 套搭配${assetNote}`);
+    } finally {
+      this.isTransferringExternalBackup = false;
+    }
+  }
+
+  private handleExportOfflineBackup(): void {
+    const json: string = serializeWardrobeBackup(this.items, this.savedOutfits);
+    const savedPath: string = ImageStorageService.getInstance().writeBackupFile(json);
+    if (savedPath.length > 0) {
+      this.showToastMessage(`已保存 ${this.items.length} 件衣物与 ${this.savedOutfits.length} 套搭配到本地沙箱`);
+    } else {
+      this.showToastMessage('当前预览环境无法写入本地文件');
+    }
+  }
+
+  private async handleImportOfflineBackup(): Promise<void> {
+    const imgSvc: ImageStorageService = ImageStorageService.getInstance();
+    const candidates: string[] = [
+      imgSvc.readNamedBackupFile('auto_local_snapshot.json'),
+      imgSvc.readNamedBackupFile('system_backup_manifest.json'),
+      imgSvc.readBackupFile()
+    ];
+    const parsed: RestoredManifestData | null = pickLatestBackupManifest(candidates);
+    if (parsed === null) {
+      this.showToastMessage('未找到可用的本地备份快照，请先保存快照或从外部文件导入');
+      return;
+    }
+    await this.applyRestoredManifestData(parsed);
+    this.applyTopRecommendationToBuilder(false);
+    this.showToastMessage(`已从最新本地快照恢复 ${parsed.items.length} 件衣物与 ${parsed.outfits.length} 套搭配`);
   }
 
   private async handleSeedDemoData(): Promise<void> {
@@ -671,6 +893,7 @@ struct Index {
     this.savedOutfits = await db.getAllSavedOutfits();
     this.applyTopRecommendationToBuilder(false);
     this.showToastMessage('已补充 20 件四季示例衣物与 3 套示范搭配');
+    this.scheduleAutoLocalSnapshot('seed_demo');
   }
 
   private switchTab(index: number): void {
@@ -820,6 +1043,8 @@ struct Index {
               isBatchCutting: this.isBatchCutting,
               systemSyncMeta: this.systemSyncMeta,
               isPreparingSystemBackup: this.isPreparingSystemBackup,
+              autoLocalBackupEnabled: this.autoLocalBackupEnabled,
+              isTransferringExternalBackup: this.isTransferringExternalBackup,
               onLoadOutfitToBuilder: (sel: OutfitSelection) => {
                 this.currentSelection = cloneOutfitSelection(sel);
                 this.switchTab(1);
@@ -834,6 +1059,9 @@ struct Index {
               onToggleOfflineOnly: (enabled: boolean) => {
                 this.handleToggleOfflineOnly(enabled);
               },
+              onToggleAutoLocalBackup: (enabled: boolean) => {
+                this.handleToggleAutoLocalBackup(enabled);
+              },
               onChangeThermalPreference: (pref: ThermalPreference) => {
                 this.handleChangeThermalPreference(pref);
               },
@@ -845,6 +1073,12 @@ struct Index {
               },
               onPrepareSystemBackup: () => {
                 this.handlePrepareSystemBackupSnapshot();
+              },
+              onExportToFileManager: () => {
+                this.handleExportToFileManager();
+              },
+              onImportFromFileManager: () => {
+                this.handleImportFromFileManager();
               },
               onExportOfflineBackup: () => {
                 this.handleExportOfflineBackup();

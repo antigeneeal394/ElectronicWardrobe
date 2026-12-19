@@ -23,6 +23,12 @@ export interface SystemBackupSettingsSnapshot {
   avatarProfileJson: string;
 }
 
+export interface EmbeddedMediaAsset {
+  relativePath: string;
+  base64Data: string;
+  byteLength: number;
+}
+
 export interface SystemBackupManifest {
   schemaVersion: number;
   appVersionName: string;
@@ -32,6 +38,7 @@ export interface SystemBackupManifest {
   outfitCount: number;
   wardrobeBackupJson: string;
   settings: SystemBackupSettingsSnapshot;
+  embeddedAssets?: EmbeddedMediaAsset[];
 }
 
 export interface RestoredManifestData {
@@ -40,6 +47,7 @@ export interface RestoredManifestData {
   settings: SystemBackupSettingsSnapshot | null;
   backedUpAt: number;
   appVersionName: string;
+  embeddedAssets: EmbeddedMediaAsset[];
 }
 
 export interface ItemRepairOutcome {
@@ -61,6 +69,10 @@ export class SystemSyncMeta {
   lastBackupSummary: string = '';
   lastRestoreSummary: string = '';
   lastRestoreSourceVersion: string = '';
+  lastAutoBackupAt: number = 0;
+  lastAutoBackupSummary: string = '';
+  lastExternalExportAt: number = 0;
+  lastExternalExportSummary: string = '';
 
   clone(): SystemSyncMeta {
     return cloneSystemSyncMeta(this);
@@ -74,6 +86,10 @@ export function cloneSystemSyncMeta(src: SystemSyncMeta): SystemSyncMeta {
   copy.lastBackupSummary = src.lastBackupSummary;
   copy.lastRestoreSummary = src.lastRestoreSummary;
   copy.lastRestoreSourceVersion = src.lastRestoreSourceVersion;
+  copy.lastAutoBackupAt = src.lastAutoBackupAt;
+  copy.lastAutoBackupSummary = src.lastAutoBackupSummary;
+  copy.lastExternalExportAt = src.lastExternalExportAt;
+  copy.lastExternalExportSummary = src.lastExternalExportSummary;
   return copy;
 }
 
@@ -83,6 +99,10 @@ interface SerializedSystemSyncMeta {
   lastBackupSummary: string;
   lastRestoreSummary: string;
   lastRestoreSourceVersion: string;
+  lastAutoBackupAt?: number;
+  lastAutoBackupSummary?: string;
+  lastExternalExportAt?: number;
+  lastExternalExportSummary?: string;
 }
 
 export function serializeSystemSyncMeta(meta: SystemSyncMeta): string {
@@ -91,7 +111,11 @@ export function serializeSystemSyncMeta(meta: SystemSyncMeta): string {
     lastSystemRestoreAt: meta.lastSystemRestoreAt,
     lastBackupSummary: meta.lastBackupSummary,
     lastRestoreSummary: meta.lastRestoreSummary,
-    lastRestoreSourceVersion: meta.lastRestoreSourceVersion
+    lastRestoreSourceVersion: meta.lastRestoreSourceVersion,
+    lastAutoBackupAt: meta.lastAutoBackupAt,
+    lastAutoBackupSummary: meta.lastAutoBackupSummary,
+    lastExternalExportAt: meta.lastExternalExportAt,
+    lastExternalExportSummary: meta.lastExternalExportSummary
   };
   return JSON.stringify(payload);
 }
@@ -108,6 +132,10 @@ export function deserializeSystemSyncMeta(jsonText: string): SystemSyncMeta {
     meta.lastBackupSummary = raw.lastBackupSummary ?? '';
     meta.lastRestoreSummary = raw.lastRestoreSummary ?? '';
     meta.lastRestoreSourceVersion = raw.lastRestoreSourceVersion ?? '';
+    meta.lastAutoBackupAt = raw.lastAutoBackupAt ?? 0;
+    meta.lastAutoBackupSummary = raw.lastAutoBackupSummary ?? '';
+    meta.lastExternalExportAt = raw.lastExternalExportAt ?? 0;
+    meta.lastExternalExportSummary = raw.lastExternalExportSummary ?? '';
   } catch (_err) {
     return new SystemSyncMeta();
   }
@@ -253,6 +281,67 @@ export function repairRestoredAvatarProfile(
 }
 
 /**
+ * 校验相对路径是否严格位于受控的衣物/头像沙箱目录内（仅允许一级安全文件名，阻断越权写入）
+ */
+export function isSafeMediaRelativePath(relPath: string): boolean {
+  const norm: string = normalizeSandboxRelativePath(relPath);
+  if (norm.length === 0 || norm.includes('..')) {
+    return false;
+  }
+  const inAllowedDir: boolean = norm.startsWith('clothing_images/') || norm.startsWith('avatar/');
+  if (!inAllowedDir) {
+    return false;
+  }
+  const slashIdx: number = norm.indexOf('/');
+  const lastSlashIdx: number = norm.lastIndexOf('/');
+  if (slashIdx <= 0 || slashIdx !== lastSlashIdx) {
+    return false;
+  }
+  const fileName: string = norm.substring(slashIdx + 1);
+  return fileName.length > 0 && !fileName.startsWith('.');
+}
+
+/**
+ * 收集便携导出包需要内嵌的沙箱图片相对路径：
+ * 优先保留真人抠脸头像与衣物主展示图（透明抠图），其次再打包原图，确保触达体积上限时优先保全展示图。
+ */
+export function collectBackupImagePaths(items: ClothingItem[], avatar: UserAvatarProfile): string[] {
+  const seen: Set<string> = new Set<string>();
+  const ordered: string[] = [];
+
+  const pushIfSafe = (rawPath: string): void => {
+    const norm: string = normalizeSandboxRelativePath(rawPath);
+    if (isSafeMediaRelativePath(norm) && !seen.has(norm)) {
+      seen.add(norm);
+      ordered.push(norm);
+    }
+  };
+
+  pushIfSafe(avatar.faceCutoutPath);
+  for (let i = 0; i < items.length; i++) {
+    pushIfSafe(items[i].imagePath);
+  }
+  pushIfSafe(avatar.rawPortraitPath);
+  for (let i = 0; i < items.length; i++) {
+    pushIfSafe(items[i].rawImagePath);
+  }
+  return ordered;
+}
+
+/**
+ * 生成导出到系统文件管理器的标准备份文件名（含时间戳，便于识别多个版本）
+ */
+export function buildBackupExportFileName(ts: number): string {
+  const d = new Date(ts > 0 ? ts : Date.now());
+  const y: number = d.getFullYear();
+  const m: string = (d.getMonth() + 1).toString().padStart(2, '0');
+  const day: string = d.getDate().toString().padStart(2, '0');
+  const hh: string = d.getHours().toString().padStart(2, '0');
+  const mm: string = d.getMinutes().toString().padStart(2, '0');
+  return `暖衣阁备份_${y}${m}${day}_${hh}${mm}.json`;
+}
+
+/**
  * 序列化面向手机克隆与系统整机云备份的统一安全快照清单（Schema v3）
  */
 export function serializeSystemBackupManifest(
@@ -277,7 +366,45 @@ export function serializeSystemBackupManifest(
 }
 
 /**
- * 反序列化系统快照清单（兼容 Schema v3 整机快照以及旧版 v1/v2 手动备份 JSON）
+ * 序列化可导出到外部文件管理器的单文件完整备份包（Schema v4，内嵌 Base64 抠图与头像图片资产）
+ */
+export function serializePortableBackupBundle(
+  items: ClothingItem[],
+  outfits: SavedOutfit[],
+  settings: SystemBackupSettingsSnapshot,
+  embeddedAssets: EmbeddedMediaAsset[],
+  appVersionName: string,
+  sourceInfo: string,
+  backedUpAt: number
+): string {
+  const safeAssets: EmbeddedMediaAsset[] = [];
+  for (let i = 0; i < embeddedAssets.length; i++) {
+    const a: EmbeddedMediaAsset = embeddedAssets[i];
+    const normPath: string = normalizeSandboxRelativePath(a.relativePath);
+    if (isSafeMediaRelativePath(normPath) && a.base64Data.length > 0) {
+      safeAssets.push({
+        relativePath: normPath,
+        base64Data: a.base64Data,
+        byteLength: a.byteLength
+      });
+    }
+  }
+  const manifest: SystemBackupManifest = {
+    schemaVersion: 4,
+    appVersionName: appVersionName,
+    backedUpAt: backedUpAt,
+    sourceInfo: sourceInfo,
+    itemCount: items.length,
+    outfitCount: outfits.length,
+    wardrobeBackupJson: serializeWardrobeBackup(items, outfits),
+    settings: settings,
+    embeddedAssets: safeAssets
+  };
+  return JSON.stringify(manifest);
+}
+
+/**
+ * 反序列化备份清单（兼容 Schema v4 外部便携包、v3 整机/自动快照以及旧版 v1/v2 手动备份 JSON）
  */
 export function deserializeSystemBackupManifest(jsonText: string): RestoredManifestData | null {
   if (jsonText.trim().length === 0) {
@@ -304,12 +431,31 @@ export function deserializeSystemBackupManifest(jsonText: string): RestoredManif
           avatarProfileJson: serializeAvatarProfile(avatarObj)
         };
       }
+      const safeAssets: EmbeddedMediaAsset[] = [];
+      if (Array.isArray(parsed.embeddedAssets)) {
+        for (let i = 0; i < parsed.embeddedAssets.length; i++) {
+          const rawAsset: EmbeddedMediaAsset = parsed.embeddedAssets[i];
+          if (rawAsset === undefined || rawAsset === null) {
+            continue;
+          }
+          const normPath: string = normalizeSandboxRelativePath(rawAsset.relativePath ?? '');
+          const b64: string = typeof rawAsset.base64Data === 'string' ? rawAsset.base64Data : '';
+          if (isSafeMediaRelativePath(normPath) && b64.length > 0) {
+            safeAssets.push({
+              relativePath: normPath,
+              base64Data: b64,
+              byteLength: typeof rawAsset.byteLength === 'number' ? rawAsset.byteLength : 0
+            });
+          }
+        }
+      }
       return {
         items: inner.items,
         outfits: inner.outfits,
         settings: safeSettings,
         backedUpAt: parsed.backedUpAt ?? 0,
-        appVersionName: parsed.appVersionName ?? ''
+        appVersionName: parsed.appVersionName ?? '',
+        embeddedAssets: safeAssets
       };
     }
 
@@ -321,13 +467,31 @@ export function deserializeSystemBackupManifest(jsonText: string): RestoredManif
         outfits: legacy.outfits,
         settings: null,
         backedUpAt: 0,
-        appVersionName: ''
+        appVersionName: '',
+        embeddedAssets: []
       };
     }
     return null;
   } catch (_err) {
     return null;
   }
+}
+
+/**
+ * 从多份本地候选快照（自动快照 / 系统清单 / 手动沙箱副本）中择优挑出时间戳最新的有效备份
+ */
+export function pickLatestBackupManifest(candidates: string[]): RestoredManifestData | null {
+  let best: RestoredManifestData | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const parsed: RestoredManifestData | null = deserializeSystemBackupManifest(candidates[i]);
+    if (parsed === null) {
+      continue;
+    }
+    if (best === null || parsed.backedUpAt > best.backedUpAt) {
+      best = parsed;
+    }
+  }
+  return best;
 }
 
 export function formatSyncTimestamp(ts: number): string {

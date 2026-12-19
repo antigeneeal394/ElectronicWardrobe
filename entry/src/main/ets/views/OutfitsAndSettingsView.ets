@@ -41,15 +41,20 @@ export struct OutfitsAndSettingsView {
   @Prop isBatchCutting: boolean = false;
   @Prop systemSyncMeta: SystemSyncMeta = new SystemSyncMeta();
   @Prop isPreparingSystemBackup: boolean = false;
+  @Prop autoLocalBackupEnabled: boolean = true;
+  @Prop isTransferringExternalBackup: boolean = false;
 
   onLoadOutfitToBuilder: (selection: OutfitSelection) => void = () => {};
   onWearSavedOutfit: (outfit: SavedOutfit) => void = () => {};
   onDeleteSavedOutfit: (outfitId: string) => void = () => {};
   onToggleOfflineOnly: (enabled: boolean) => void = () => {};
+  onToggleAutoLocalBackup: (enabled: boolean) => void = () => {};
   onChangeThermalPreference: (pref: ThermalPreference) => void = () => {};
   onOpenAvatarStudio: () => void = () => {};
   onBatchCutoutPhotos: () => void = () => {};
   onPrepareSystemBackup: () => void = () => {};
+  onExportToFileManager: () => void = () => {};
+  onImportFromFileManager: () => void = () => {};
   onExportOfflineBackup: () => void = () => {};
   onImportOfflineBackup: () => void = () => {};
   onSeedDemoData: () => void = () => {};
@@ -339,10 +344,10 @@ export struct OutfitsAndSettingsView {
         .borderRadius(18)
         .border({ width: 1, color: '#ECE7DF' })
 
-        // 3. 鸿蒙原生手机克隆与系统整机云备份状态卡片
+        // 3. 自动备份与鸿蒙原生换机 / 云同步状态卡片
         Column({ space: 12 }) {
           Row() {
-            Text('手机克隆与系统云备份')
+            Text('自动备份与换机同步')
               .fontSize(15)
               .fontWeight(FontWeight.Bold)
               .fontColor('#1F1D1A')
@@ -350,7 +355,7 @@ export struct OutfitsAndSettingsView {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
               .margin({ right: 8 })
-            Text('已接入系统备份')
+            Text(this.autoLocalBackupEnabled ? '本地+系统双保护' : '已接入系统备份')
               .fontSize(11)
               .fontColor('#2B7A67')
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -360,6 +365,29 @@ export struct OutfitsAndSettingsView {
           }
           .width('100%')
           .justifyContent(FlexAlign.SpaceBetween)
+          .alignItems(VerticalAlign.Center)
+
+          // 本地变动静默自动快照开关（不依赖云空间会员）
+          Row() {
+            Column({ space: 3 }) {
+              Text('本地变动静默自动快照')
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#1F1D1A')
+              Text('每次新增/修改衣物、穿搭或头像后，静默刷新本地快照与 SQLite 备份，无需云空间会员')
+                .fontSize(11)
+                .fontColor('#7D7870')
+                .lineHeight(16)
+            }
+            .layoutWeight(1)
+            .margin({ right: 10 })
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.autoLocalBackupEnabled })
+              .selectedColor('#2B7A67')
+              .onChange((isOn: boolean) => this.onToggleAutoLocalBackup(isOn))
+          }
+          .width('100%')
           .alignItems(VerticalAlign.Center)
 
           Flex({ wrap: FlexWrap.Wrap }) {
@@ -377,7 +405,29 @@ export struct OutfitsAndSettingsView {
 
           Column({ space: 6 }) {
             Row() {
-              Text('最近系统快照 / 备份')
+              Text('本地静默自动快照')
+                .fontSize(11)
+                .fontColor('#7D7870')
+              Text(formatSyncTimestamp(this.systemSyncMeta.lastAutoBackupAt))
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#1F1D1A')
+            }
+            .width('100%')
+            .justifyContent(FlexAlign.SpaceBetween)
+
+            if (this.systemSyncMeta.lastAutoBackupSummary.length > 0) {
+              Text(this.systemSyncMeta.lastAutoBackupSummary)
+                .fontSize(10)
+                .fontColor('#6E6A63')
+                .lineHeight(15)
+                .width('100%')
+            }
+
+            Divider().color('#EFEAE0')
+
+            Row() {
+              Text('系统换机 / 云备份快照')
                 .fontSize(11)
                 .fontColor('#7D7870')
               Text(formatSyncTimestamp(this.systemSyncMeta.lastSystemBackupAt))
@@ -439,7 +489,7 @@ export struct OutfitsAndSettingsView {
             .enabled(!this.isPreparingSystemBackup)
             .onClick(() => this.onPrepareSystemBackup())
 
-          Text('使用华为「手机克隆」或「设置 → 云空间整机备份」时，系统将自动调用 BackupExtensionAbility 同步 SQLite、衣物抠图与真人头像，并在新机自动校验修复图片路径。')
+          Text('华为「手机克隆」换机时按需自动迁移；「云空间云备份」由系统在充电锁屏连 Wi-Fi 时按 1~7 天周期自动执行（三方应用数据需云空间会员）。')
             .fontSize(11)
             .fontColor('#7D7870')
             .lineHeight(16)
@@ -451,19 +501,24 @@ export struct OutfitsAndSettingsView {
         .borderRadius(18)
         .border({ width: 1, color: '#ECE7DF' })
 
-        // 4. 本地离线数据管理与诊断
+        // 4. 本地数据库与外部文件导入导出
         Column({ space: 12 }) {
           Row() {
-            Text('本地离线数据库状态')
+            Text('本地数据库与文件备份')
               .fontSize(15)
               .fontWeight(FontWeight.Bold)
               .fontColor('#1F1D1A')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+              .margin({ right: 8 })
             Text(this.isRdbPersistent ? 'SQLite 已就绪' : '预览内存模式')
               .fontSize(11)
               .fontColor(this.isRdbPersistent ? '#2B7A67' : '#B87224')
               .padding({ left: 8, right: 8, top: 3, bottom: 3 })
               .backgroundColor(this.isRdbPersistent ? '#E6F5F0' : '#FDF3E4')
               .borderRadius(10)
+              .flexShrink(0)
           }
           .width('100%')
           .justifyContent(FlexAlign.SpaceBetween)
@@ -477,21 +532,60 @@ export struct OutfitsAndSettingsView {
           .width('100%')
 
           Row({ space: 8 }) {
-            Button('导出本地备份', { type: ButtonType.Normal })
+            Button(
+              this.isTransferringExternalBackup ? '处理中...' : '📤 导出到文件管理',
+              { type: ButtonType.Normal }
+            )
               .layoutWeight(1)
-              .height(38)
+              .height(40)
               .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#2B7A67')
+              .backgroundColor('#E6F5F0')
+              .borderRadius(12)
+              .enabled(!this.isTransferringExternalBackup)
+              .onClick(() => this.onExportToFileManager())
+
+            Button(
+              this.isTransferringExternalBackup ? '处理中...' : '📥 从外部文件导入',
+              { type: ButtonType.Normal }
+            )
+              .layoutWeight(1)
+              .height(40)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
               .fontColor('#3D3A35')
               .backgroundColor('#F2EFE9')
               .borderRadius(12)
+              .enabled(!this.isTransferringExternalBackup)
+              .onClick(() => this.onImportFromFileManager())
+          }
+          .width('100%')
+
+          Text(this.systemSyncMeta.lastExternalExportAt > 0
+            ? `最近外部导出：${formatSyncTimestamp(this.systemSyncMeta.lastExternalExportAt)}${this.systemSyncMeta.lastExternalExportSummary.length > 0 ? ' · ' + this.systemSyncMeta.lastExternalExportSummary : ''}`
+            : '导出单文件完整备份包（内嵌透明抠图与真人头像），可存网盘、发微信或跨账号导入新机')
+            .fontSize(11)
+            .fontColor('#7D7870')
+            .lineHeight(16)
+            .width('100%')
+
+          Row({ space: 8 }) {
+            Button('保存沙箱副本', { type: ButtonType.Normal })
+              .layoutWeight(1)
+              .height(36)
+              .fontSize(12)
+              .fontColor('#555049')
+              .backgroundColor('#F7F5F0')
+              .borderRadius(12)
               .onClick(() => this.onExportOfflineBackup())
 
-            Button('从备份恢复', { type: ButtonType.Normal })
+            Button('从本地快照恢复', { type: ButtonType.Normal })
               .layoutWeight(1)
-              .height(38)
+              .height(36)
               .fontSize(12)
-              .fontColor('#3D3A35')
-              .backgroundColor('#F2EFE9')
+              .fontColor('#555049')
+              .backgroundColor('#F7F5F0')
               .borderRadius(12)
               .onClick(() => this.onImportOfflineBackup())
           }

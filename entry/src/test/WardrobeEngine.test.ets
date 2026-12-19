@@ -58,14 +58,20 @@ import {
 } from '../main/ets/engine/CutoutProcessor';
 import {
   AvatarRepairOutcome,
+  buildBackupExportFileName,
+  collectBackupImagePaths,
   deserializeSystemBackupManifest,
   deserializeSystemSyncMeta,
+  EmbeddedMediaAsset,
   formatSyncTimestamp,
+  isSafeMediaRelativePath,
   ItemRepairOutcome,
   normalizeSandboxRelativePath,
+  pickLatestBackupManifest,
   repairRestoredAvatarProfile,
   repairRestoredClothingItem,
   RestoredManifestData,
+  serializePortableBackupBundle,
   serializeSystemBackupManifest,
   serializeSystemSyncMeta,
   SystemBackupSettingsSnapshot,
@@ -325,10 +331,81 @@ export default function wardrobeEngineTest(): void {
       const meta = new SystemSyncMeta();
       meta.lastSystemBackupAt = 1735000000000;
       meta.lastBackupSummary = '20 件衣物 · 3 套搭配';
+      meta.lastAutoBackupAt = 1735000050000;
+      meta.lastAutoBackupSummary = '20 件衣物（1 件已抠图）· 3 套搭配';
+      meta.lastExternalExportAt = 1735000090000;
+      meta.lastExternalExportSummary = '20 件衣物 · 内嵌 2 张图';
       const restoredMeta: SystemSyncMeta = deserializeSystemSyncMeta(serializeSystemSyncMeta(meta));
       expect(restoredMeta.lastSystemBackupAt).assertEqual(1735000000000);
-      expect(restoredMeta.lastBackupSummary).assertEqual('20 件衣物 · 3 套搭配');
+      expect(restoredMeta.lastAutoBackupAt).assertEqual(1735000050000);
+      expect(restoredMeta.lastExternalExportAt).assertEqual(1735000090000);
       expect(formatSyncTimestamp(0)).assertEqual('尚未触发');
+    });
+
+    it('packs_and_restores_v4_portable_backup_bundle_and_picks_latest_snapshot', 0, () => {
+      expect(isSafeMediaRelativePath('clothing_images/cutout_1.png')).assertTrue();
+      expect(isSafeMediaRelativePath('avatar/face_1.png')).assertTrue();
+      expect(isSafeMediaRelativePath('backups/system_backup_manifest.json')).assertFalse();
+      expect(isSafeMediaRelativePath('clothing_images/nested/a.png')).assertFalse();
+      expect(isSafeMediaRelativePath('../avatar/face_1.png')).assertFalse();
+
+      const items: ClothingItem[] = createDemoWardrobeItems();
+      items[0].imagePath = 'clothing_images/cut_1.png';
+      items[0].rawImagePath = 'clothing_images/raw_1.jpg';
+      items[0].isCutout = true;
+      const outfits = createDemoSavedOutfits(items);
+
+      const avatar = new UserAvatarProfile();
+      avatar.faceCutoutPath = 'avatar/face_1.png';
+      avatar.rawPortraitPath = 'avatar/portrait_1.jpg';
+
+      // Priority order: face cutout -> garment display images -> raw portrait -> garment raw images
+      const paths: string[] = collectBackupImagePaths(items, avatar);
+      expect(paths.length).assertEqual(4);
+      expect(paths[0]).assertEqual('avatar/face_1.png');
+      expect(paths[1]).assertEqual('clothing_images/cut_1.png');
+      expect(paths[2]).assertEqual('avatar/portrait_1.jpg');
+      expect(paths[3]).assertEqual('clothing_images/raw_1.jpg');
+
+      const fileName: string = buildBackupExportFileName(1735012345000);
+      expect(fileName.startsWith('暖衣阁备份_')).assertTrue();
+      expect(fileName.endsWith('.json')).assertTrue();
+
+      const snap: SystemBackupSettingsSnapshot = {
+        offlineOnlyMode: false,
+        thermalPreference: ThermalPreference.STANDARD,
+        cityName: '杭州',
+        cityLatitude: 30.2741,
+        cityLongitude: 120.1551,
+        hasSeededDemo: true,
+        avatarProfileJson: serializeAvatarProfile(avatar)
+      };
+      const assets: EmbeddedMediaAsset[] = [
+        { relativePath: 'avatar/face_1.png', base64Data: 'iVBORw0KGgo=', byteLength: 8 },
+        { relativePath: '../evil/hack.png', base64Data: 'AAAA', byteLength: 3 }
+      ];
+      const v4Json: string = serializePortableBackupBundle(
+        items,
+        outfits,
+        snap,
+        assets,
+        '1.0.0',
+        'external_file_picker',
+        1735020000000
+      );
+      const parsedV4: RestoredManifestData | null = deserializeSystemBackupManifest(v4Json);
+      expect(parsedV4 !== null).assertTrue();
+      if (parsedV4 !== null) {
+        expect(parsedV4.embeddedAssets.length).assertEqual(1);
+        expect(parsedV4.embeddedAssets[0].relativePath).assertEqual('avatar/face_1.png');
+      }
+
+      const olderJson: string = serializeSystemBackupManifest(items, outfits, snap, '1.0.0', 'older', 1735010000000);
+      const newest: RestoredManifestData | null = pickLatestBackupManifest(['', olderJson, v4Json]);
+      expect(newest !== null).assertTrue();
+      if (newest !== null) {
+        expect(newest.backedUpAt).assertEqual(1735020000000);
+      }
     });
   });
 }

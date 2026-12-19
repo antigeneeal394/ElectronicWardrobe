@@ -9,9 +9,9 @@ import { PreferencesManager, UserSettings } from '../data/PreferencesManager';
 import {
   AvatarRepairOutcome,
   cloneSystemSyncMeta,
-  deserializeSystemBackupManifest,
   ItemRepairOutcome,
   parseThermalPreferenceSafe,
+  pickLatestBackupManifest,
   repairRestoredAvatarProfile,
   repairRestoredClothingItem,
   RestoredManifestData,
@@ -25,6 +25,7 @@ const TAG: string = 'EntryBackupAbility';
 const APP_VERSION_NAME: string = '1.0.0';
 const BACKUP_SUBDIR: string = 'backups';
 const SYSTEM_MANIFEST_FILE: string = 'system_backup_manifest.json';
+const AUTO_SNAPSHOT_FILE: string = 'auto_local_snapshot.json';
 const MANUAL_BACKUP_FILE: string = 'wardrobe_backup.json';
 
 interface BackupErrorInfo {
@@ -139,10 +140,10 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
         }
       }
 
-      // 2. 若仍为空，自动从系统 JSON 兜底清单（或用户手动备份 JSON）无损重建衣柜、穿搭与偏好
+      // 2. 若仍为空，自动从系统清单 / 本地静默自动快照 / 手动备份中择优挑选最新一份无损重建
       if (items.length === 0) {
-        const manifestRaw: string = this.readFirstAvailableManifest(filesDir);
-        const manifestData: RestoredManifestData | null = deserializeSystemBackupManifest(manifestRaw);
+        const manifestTexts: string[] = this.readAllAvailableManifests(filesDir);
+        const manifestData: RestoredManifestData | null = pickLatestBackupManifest(manifestTexts);
         if (manifestData !== null && (manifestData.items.length > 0 || manifestData.outfits.length > 0)) {
           for (let i = 0; i < manifestData.items.length; i++) {
             await db.upsertClothingItem(manifestData.items[i]);
@@ -283,23 +284,25 @@ export default class EntryBackupAbility extends BackupExtensionAbility {
     }
   }
 
-  private readFirstAvailableManifest(filesDir: string): string {
+  private readAllAvailableManifests(filesDir: string): string[] {
     const candidates: string[] = [
       `${filesDir}/${BACKUP_SUBDIR}/${SYSTEM_MANIFEST_FILE}`,
+      `${filesDir}/${BACKUP_SUBDIR}/${AUTO_SNAPSHOT_FILE}`,
       `${filesDir}/${BACKUP_SUBDIR}/${MANUAL_BACKUP_FILE}`
     ];
+    const contents: string[] = [];
     for (let i = 0; i < candidates.length; i++) {
       try {
         if (fileIo.accessSync(candidates[i])) {
           const text: string = fileIo.readTextSync(candidates[i]);
           if (text.trim().length > 0) {
-            return text;
+            contents.push(text);
           }
         }
       } catch (_err) {
         // try next candidate
       }
     }
-    return '';
+    return contents;
   }
 }
