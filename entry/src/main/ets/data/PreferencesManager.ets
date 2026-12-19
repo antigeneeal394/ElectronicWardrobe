@@ -1,0 +1,145 @@
+import { preferences } from '@kit.ArkData';
+import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { CityPreset, OFFLINE_CITY_CATALOG, ThermalPreference } from '../model/WeatherModels';
+
+const DOMAIN: number = 0x1003;
+const TAG: string = 'PreferencesManager';
+const PREFS_NAME: string = 'electronic_wardrobe_prefs';
+
+const KEY_OFFLINE_ONLY: string = 'offline_only_mode';
+const KEY_THERMAL_PREF: string = 'thermal_preference';
+const KEY_CITY_NAME: string = 'selected_city_name';
+const KEY_CITY_LAT: string = 'selected_city_lat';
+const KEY_CITY_LON: string = 'selected_city_lon';
+const KEY_SEEDED_DEMO: string = 'has_seeded_demo';
+const KEY_MANUAL_WEATHER: string = 'manual_weather_json';
+
+export class UserSettings {
+  offlineOnlyMode: boolean = false;
+  thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
+  cityName: string = '北京';
+  cityLatitude: number = 39.9042;
+  cityLongitude: number = 116.4074;
+  hasSeededDemo: boolean = false;
+
+  toCityPreset(): CityPreset {
+    return {
+      name: this.cityName,
+      province: '',
+      latitude: this.cityLatitude,
+      longitude: this.cityLongitude
+    };
+  }
+}
+
+export class PreferencesManager {
+  private static instance: PreferencesManager | null = null;
+  private prefs: preferences.Preferences | null = null;
+
+  static getInstance(): PreferencesManager {
+    if (PreferencesManager.instance === null) {
+      PreferencesManager.instance = new PreferencesManager();
+    }
+    return PreferencesManager.instance;
+  }
+
+  async init(context: common.Context): Promise<void> {
+    if (this.prefs !== null) {
+      return;
+    }
+    try {
+      this.prefs = await preferences.getPreferences(context, PREFS_NAME);
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'init preferences failed: %{public}s', error.message);
+    }
+  }
+
+  async loadSettings(): Promise<UserSettings> {
+    const settings = new UserSettings();
+    if (this.prefs === null) {
+      return settings;
+    }
+    try {
+      const offlineVal: preferences.ValueType = await this.prefs.get(KEY_OFFLINE_ONLY, false);
+      settings.offlineOnlyMode = offlineVal as boolean;
+
+      const prefVal: preferences.ValueType = await this.prefs.get(KEY_THERMAL_PREF, ThermalPreference.STANDARD);
+      const prefStr: string = prefVal as string;
+      if (prefStr === ThermalPreference.FEEL_COLD) {
+        settings.thermalPreference = ThermalPreference.FEEL_COLD;
+      } else if (prefStr === ThermalPreference.FEEL_WARM) {
+        settings.thermalPreference = ThermalPreference.FEEL_WARM;
+      } else {
+        settings.thermalPreference = ThermalPreference.STANDARD;
+      }
+
+      const defaultCity: CityPreset = OFFLINE_CITY_CATALOG[0];
+      const cityVal: preferences.ValueType = await this.prefs.get(KEY_CITY_NAME, defaultCity.name);
+      const latVal: preferences.ValueType = await this.prefs.get(KEY_CITY_LAT, defaultCity.latitude);
+      const lonVal: preferences.ValueType = await this.prefs.get(KEY_CITY_LON, defaultCity.longitude);
+      settings.cityName = cityVal as string;
+      settings.cityLatitude = latVal as number;
+      settings.cityLongitude = lonVal as number;
+
+      const seededVal: preferences.ValueType = await this.prefs.get(KEY_SEEDED_DEMO, false);
+      settings.hasSeededDemo = seededVal as boolean;
+    } catch (err) {
+      const error: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'loadSettings warning: %{public}s', error.message);
+    }
+    return settings;
+  }
+
+  async setOfflineOnlyMode(enabled: boolean): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    await this.prefs.put(KEY_OFFLINE_ONLY, enabled);
+    await this.prefs.flush();
+  }
+
+  async setThermalPreference(pref: ThermalPreference): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    await this.prefs.put(KEY_THERMAL_PREF, pref);
+    await this.prefs.flush();
+  }
+
+  async setSelectedCity(city: CityPreset): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    await this.prefs.put(KEY_CITY_NAME, city.name);
+    await this.prefs.put(KEY_CITY_LAT, city.latitude);
+    await this.prefs.put(KEY_CITY_LON, city.longitude);
+    await this.prefs.flush();
+  }
+
+  async setHasSeededDemo(seeded: boolean): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    await this.prefs.put(KEY_SEEDED_DEMO, seeded);
+    await this.prefs.flush();
+  }
+
+  async saveManualWeatherJson(json: string): Promise<void> {
+    if (this.prefs === null) {
+      return;
+    }
+    await this.prefs.put(KEY_MANUAL_WEATHER, json);
+    await this.prefs.flush();
+  }
+
+  async loadManualWeatherJson(): Promise<string> {
+    if (this.prefs === null) {
+      return '';
+    }
+    const val: preferences.ValueType = await this.prefs.get(KEY_MANUAL_WEATHER, '');
+    return val as string;
+  }
+}

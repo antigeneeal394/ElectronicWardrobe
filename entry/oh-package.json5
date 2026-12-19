@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "暖衣阁主模块 - 离线电子衣柜、选择器穿搭台、温感天气推荐",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {}
+}

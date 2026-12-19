@@ -1,0 +1,28 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#F6F5F1"
+    },
+    {
+      "name": "brand_primary",
+      "value": "#C86D51"
+    },
+    {
+      "name": "surface_page",
+      "value": "#F6F5F1"
+    },
+    {
+      "name": "surface_card",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "text_primary",
+      "value": "#1F1D1A"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#6E6A63"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# Define project specific obfuscation rules here.
+# Keep all data model properties intact for JSON serialization.
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-enable-export-obfuscation

@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "暖衣阁电子衣柜主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "离线电子衣柜与温感穿搭推荐"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "暖衣阁"
+    },
+    {
+      "name": "location_permission_reason",
+      "value": "用于获取所在城市的大致位置以匹配当地天气并推荐合适保暖度的穿搭，拒绝后仍可手动选城或完全离线使用"
+    }
+  ]
+}

@@ -1,0 +1,738 @@
+import { common } from '@kit.AbilityKit';
+import {
+  cloneClothingItem,
+  ClothingCategory,
+  ClothingItem,
+  LaundryStatus
+} from '../model/ClothingModels';
+import {
+  cloneOutfitSelection,
+  cloneSavedOutfit,
+  OutfitLockState,
+  OutfitSelection,
+  RecommendedOutfit,
+  SavedOutfit
+} from '../model/OutfitModels';
+import {
+  CityPreset,
+  createWeatherFromPreset,
+  OFFLINE_CITY_CATALOG,
+  OFFLINE_WEATHER_PRESETS,
+  ThermalPreference,
+  WeatherInfo
+} from '../model/WeatherModels';
+import {
+  calculateOutfitWarmth,
+  calculateSuitableTempRange,
+  TempRange,
+  WarmthBreakdown
+} from '../engine/WarmthCalculator';
+import {
+  buildWeatherForForecastDay,
+  recommendOutfits,
+  resolveSelectionItems,
+  shuffleOutfit
+} from '../engine/OutfitRecommender';
+import { WardrobeDatabase } from '../data/WardrobeDatabase';
+import { PreferencesManager, UserSettings } from '../data/PreferencesManager';
+import {
+  DeserializedBackup,
+  deserializeWardrobeBackup,
+  serializeWardrobeBackup
+} from '../data/WardrobeSerializer';
+import { createDemoSavedOutfits, createDemoWardrobeItems } from '../data/SeedData';
+import { ImageStorageService } from '../service/ImageStorageService';
+import { WeatherFetchResult, WeatherService } from '../service/WeatherService';
+import { RecommendView } from '../views/RecommendView';
+import { OutfitBuilderView } from '../views/OutfitBuilderView';
+import { WardrobeView } from '../views/WardrobeView';
+import { OutfitsAndSettingsView } from '../views/OutfitsAndSettingsView';
+import { AddEditClothingSheet } from '../components/AddEditClothingSheet';
+import { ClothingPickerSheet } from '../components/ClothingPickerSheet';
+import { CityPickerSheet, OfflineWeatherSheet } from '../components/WeatherControlsSheet';
+
+enum ActiveSheetType {
+  NONE = 'none',
+  ADD_EDIT_CLOTHING = 'add_edit_clothing',
+  SLOT_PICKER = 'slot_picker',
+  CITY_PICKER = 'city_picker',
+  OFFLINE_WEATHER = 'offline_weather'
+}
+
+@Entry
+@Component
+struct Index {
+  private tabsController: TabsController = new TabsController();
+
+  @State isBooting: boolean = true;
+  @State currentTabIndex: number = 0;
+
+  @State items: ClothingItem[] = [];
+  @State savedOutfits: SavedOutfit[] = [];
+  @State currentSelection: OutfitSelection = new OutfitSelection();
+  @State lockState: OutfitLockState = new OutfitLockState();
+
+  @State selectedCity: CityPreset = OFFLINE_CITY_CATALOG[0];
+  @State baseWeather: WeatherInfo = createWeatherFromPreset(OFFLINE_WEATHER_PRESETS[2], OFFLINE_CITY_CATALOG[0]);
+  @State selectedForecastDay: number = 0;
+  @State isRefreshingWeather: boolean = false;
+  @State weatherNotice: string = '';
+
+  @State offlineOnlyMode: boolean = false;
+  @State thermalPreference: ThermalPreference = ThermalPreference.STANDARD;
+  @State isRdbPersistent: boolean = false;
+  @State cachedWeatherCities: number = 0;
+
+  // 统一底部弹窗管理（避免多 bindSheet 冲突；sheetSessionId 确保快速重开也能刷新表单态）
+  @State showSheet: boolean = false;
+  @State activeSheet: ActiveSheetType = ActiveSheetType.NONE;
+  @State sheetSessionId: number = 0;
+  @State editingItem: ClothingItem | null = null;
+  @State addInitialCategory: ClothingCategory = ClothingCategory.TOP;
+  @State pickerCategory: ClothingCategory = ClothingCategory.TOP;
+
+  aboutToAppear(): void {
+    this.bootstrapApp();
+  }
+
+  private showToastMessage(msg: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast({
+        message: msg,
+        duration: 2200
+      });
+    } catch (_err) {
+      // Previewer 环境中可能不支持 toast
+    }
+  }
+
+  private getAbilityContext(): common.UIAbilityContext | undefined {
+    return AppStorage.get<common.UIAbilityContext>('abilityContext');
+  }
+
+  private getActiveWeather(): WeatherInfo {
+    return buildWeatherForForecastDay(this.baseWeather, this.selectedForecastDay);
+  }
+
+  private async bootstrapApp(): Promise<void> {
+    const context: common.UIAbilityContext | undefined = this.getAbilityContext();
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    const prefs: PreferencesManager = PreferencesManager.getInstance();
+    const imgService: ImageStorageService = ImageStorageService.getInstance();
+
+    if (context !== undefined) {
+      imgService.init(context);
+      await prefs.init(context);
+      await db.init(context);
+    }
+    this.isRdbPersistent = db.isPersistentReady();
+
+    const settings: UserSettings = await prefs.loadSettings();
+    this.offlineOnlyMode = settings.offlineOnlyMode;
+    this.thermalPreference = settings.thermalPreference;
+    this.selectedCity = settings.toCityPreset();
+
+    let loadedItems: ClothingItem[] = await db.getAllClothingItems();
+    let loadedOutfits: SavedOutfit[] = await db.getAllSavedOutfits();
+
+    // 首次打开自动写入 20 件四季示例衣物和 3 套穿搭，确保开箱即可离线体验推荐与搭配
+    if (loadedItems.length === 0 && !settings.hasSeededDemo) {
+      const demoItems: ClothingItem[] = createDemoWardrobeItems();
+      const demoOutfits: SavedOutfit[] = createDemoSavedOutfits(demoItems);
+      for (let i = 0; i < demoItems.length; i++) {
+        await db.upsertClothingItem(demoItems[i]);
+      }
+      for (let i = 0; i < demoOutfits.length; i++) {
+        await db.upsertSavedOutfit(demoOutfits[i]);
+      }
+      await prefs.setHasSeededDemo(true);
+      loadedItems = await db.getAllClothingItems();
+      loadedOutfits = await db.getAllSavedOutfits();
+    }
+
+    this.items = loadedItems;
+    this.savedOutfits = loadedOutfits;
+
+    await this.refreshWeatherData(false);
+
+    // 默认将当前天气最佳推荐装入搭配台选择器
+    this.applyTopRecommendationToBuilder(false);
+    this.isBooting = false;
+  }
+
+  private async refreshWeatherData(forceRefresh: boolean): Promise<void> {
+    if (this.isRefreshingWeather) {
+      return;
+    }
+    this.isRefreshingWeather = true;
+    const weatherService: WeatherService = WeatherService.getInstance();
+    const result: WeatherFetchResult = await weatherService.loadWeather(
+      this.selectedCity,
+      this.offlineOnlyMode,
+      forceRefresh
+    );
+    this.baseWeather = result.weather;
+    this.selectedForecastDay = 0;
+    this.weatherNotice = result.message;
+    this.cachedWeatherCities = await WardrobeDatabase.getInstance().getCachedWeatherCityCount();
+    this.isRefreshingWeather = false;
+    if (forceRefresh) {
+      this.showToastMessage(result.message);
+    }
+  }
+
+  private applyTopRecommendationToBuilder(notify: boolean): void {
+    const recs: RecommendedOutfit[] = recommendOutfits(
+      this.items,
+      this.getActiveWeather(),
+      this.thermalPreference,
+      1
+    );
+    if (recs.length > 0) {
+      this.currentSelection = recs[0].selection.clone();
+      if (notify) {
+        this.showToastMessage('已应用当前天气最佳推荐到搭配台');
+      }
+    } else if (notify) {
+      this.showToastMessage('请先入库衣物后再使用推荐');
+    }
+  }
+
+  private openSheet(sheetType: ActiveSheetType): void {
+    this.sheetSessionId += 1;
+    this.activeSheet = sheetType;
+    this.showSheet = true;
+  }
+
+  private closeSheet(): void {
+    this.showSheet = false;
+  }
+
+  private async handleSaveClothing(item: ClothingItem): Promise<void> {
+    const wasEdit: boolean = this.editingItem !== null;
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    await db.upsertClothingItem(item);
+    this.items = await db.getAllClothingItems();
+    this.closeSheet();
+    this.showToastMessage(wasEdit ? `已更新「${item.name}」` : `已入库「${item.name}」`);
+  }
+
+  private async handleDeleteClothing(itemId: string): Promise<void> {
+    let target: ClothingItem | null = null;
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id === itemId) {
+        target = this.items[i];
+        break;
+      }
+    }
+    if (target !== null && target.imagePath.length > 0) {
+      ImageStorageService.getInstance().deleteClothingImage(target.imagePath);
+    }
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    await db.deleteClothingItem(itemId);
+    this.items = await db.getAllClothingItems();
+
+    // 同步从当前搭配选择器中清除已删除的衣物
+    const nextSel: OutfitSelection = this.currentSelection.clone();
+    if (nextSel.outerwearId === itemId) {
+      nextSel.outerwearId = '';
+    }
+    if (nextSel.topId === itemId) {
+      nextSel.topId = '';
+    }
+    if (nextSel.innerId === itemId) {
+      nextSel.innerId = '';
+    }
+    if (nextSel.bottomId === itemId) {
+      nextSel.bottomId = '';
+    }
+    if (nextSel.shoesId === itemId) {
+      nextSel.shoesId = '';
+    }
+    if (nextSel.accessoryId === itemId) {
+      nextSel.accessoryId = '';
+    }
+    this.currentSelection = nextSel;
+
+    this.closeSheet();
+    this.showToastMessage('已删除该衣物');
+  }
+
+  private async handleToggleLaundry(item: ClothingItem): Promise<void> {
+    const updated: ClothingItem = cloneClothingItem(item);
+    updated.laundryStatus = updated.laundryStatus === LaundryStatus.CLEAN
+      ? LaundryStatus.WASHING
+      : LaundryStatus.CLEAN;
+    updated.updatedAt = Date.now();
+    await WardrobeDatabase.getInstance().upsertClothingItem(updated);
+    this.items = await WardrobeDatabase.getInstance().getAllClothingItems();
+    this.showToastMessage(updated.laundryStatus === LaundryStatus.CLEAN ? '已标记为可穿' : '已标记为待洗（推荐时自动跳过）');
+  }
+
+  private async handleToggleFavorite(item: ClothingItem): Promise<void> {
+    const updated: ClothingItem = cloneClothingItem(item);
+    updated.isFavorite = !updated.isFavorite;
+    updated.updatedAt = Date.now();
+    await WardrobeDatabase.getInstance().upsertClothingItem(updated);
+    this.items = await WardrobeDatabase.getInstance().getAllClothingItems();
+  }
+
+  private handleSlotChange(category: ClothingCategory, itemId: string): void {
+    const nextSel: OutfitSelection = this.currentSelection.clone();
+    nextSel.setSlotId(category, itemId);
+    this.currentSelection = nextSel;
+  }
+
+  private handleToggleLock(category: ClothingCategory): void {
+    const nextLock: OutfitLockState = this.lockState.clone();
+    nextLock.toggleLock(category);
+    this.lockState = nextLock;
+  }
+
+  private handleSmartShuffle(matchWeather: boolean): void {
+    if (this.items.length === 0) {
+      this.showToastMessage('衣柜暂无衣物，请先入库');
+      return;
+    }
+    this.currentSelection = shuffleOutfit(
+      this.items,
+      this.currentSelection,
+      this.lockState,
+      this.getActiveWeather(),
+      this.thermalPreference,
+      matchWeather
+    );
+    this.showToastMessage(matchWeather ? '已按当前天气随机搭配（已锁定单品保持不变）' : '已生成随机灵感搭配');
+  }
+
+  private async handleSaveOutfit(name: string, occasion: string, notes: string): Promise<void> {
+    const chosen: ClothingItem[] = resolveSelectionItems(this.currentSelection, this.items);
+    if (chosen.length === 0) {
+      this.showToastMessage('请先选择至少一件衣物');
+      return;
+    }
+    const breakdown: WarmthBreakdown = calculateOutfitWarmth(chosen);
+    const tempRange: TempRange = calculateSuitableTempRange(breakdown.totalWarmth);
+    const now: number = Date.now();
+
+    const outfit = new SavedOutfit();
+    outfit.id = `outfit_${now}_${Math.floor(Math.random() * 10000)}`;
+    outfit.name = name;
+    outfit.occasion = occasion;
+    outfit.selection = this.currentSelection.clone();
+    outfit.totalWarmth = breakdown.totalWarmth;
+    outfit.suitableTempMin = tempRange.minTemp;
+    outfit.suitableTempMax = tempRange.maxTemp;
+    outfit.notes = notes;
+    outfit.isFavorite = false;
+    outfit.wearCount = 0;
+    outfit.createdAt = now;
+    outfit.updatedAt = now;
+
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    await db.upsertSavedOutfit(outfit);
+    this.savedOutfits = await db.getAllSavedOutfits();
+    this.showToastMessage(`已保存搭配「${name}」到本地穿搭库`);
+  }
+
+  private async handleWearSelection(selection: OutfitSelection): Promise<void> {
+    const chosen: ClothingItem[] = resolveSelectionItems(selection, this.items);
+    if (chosen.length === 0) {
+      return;
+    }
+    const now: number = Date.now();
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    for (let i = 0; i < chosen.length; i++) {
+      const updated: ClothingItem = cloneClothingItem(chosen[i]);
+      updated.wearCount += 1;
+      updated.lastWornAt = now;
+      updated.updatedAt = now;
+      await db.upsertClothingItem(updated);
+    }
+    this.items = await db.getAllClothingItems();
+    this.showToastMessage(`已打卡今日穿着（${chosen.length} 件单品穿着次数 +1）`);
+  }
+
+  private async handleWearSavedOutfit(outfit: SavedOutfit): Promise<void> {
+    const updated: SavedOutfit = cloneSavedOutfit(outfit);
+    updated.wearCount += 1;
+    updated.updatedAt = Date.now();
+    await WardrobeDatabase.getInstance().upsertSavedOutfit(updated);
+    this.savedOutfits = await WardrobeDatabase.getInstance().getAllSavedOutfits();
+    await this.handleWearSelection(outfit.selection);
+  }
+
+  private async handleDeleteSavedOutfit(outfitId: string): Promise<void> {
+    await WardrobeDatabase.getInstance().deleteSavedOutfit(outfitId);
+    this.savedOutfits = await WardrobeDatabase.getInstance().getAllSavedOutfits();
+    this.showToastMessage('已删除穿搭方案');
+  }
+
+  private async handleSelectCity(city: CityPreset): Promise<void> {
+    this.selectedCity = city;
+    await PreferencesManager.getInstance().setSelectedCity(city);
+    this.closeSheet();
+    await this.refreshWeatherData(true);
+  }
+
+  private async handleDetectGpsCity(): Promise<void> {
+    const context: common.UIAbilityContext | undefined = this.getAbilityContext();
+    if (context === undefined) {
+      this.showToastMessage('当前预览环境不支持 GPS，请直接从离线城市列表选择');
+      return;
+    }
+    this.showToastMessage('正在获取大致位置...');
+    const nearest: CityPreset | null = await WeatherService.getInstance().detectNearestCity(context);
+    if (nearest !== null) {
+      await this.handleSelectCity(nearest);
+    } else {
+      this.showToastMessage('未能获取定位，请直接从离线城市列表选择');
+    }
+  }
+
+  private async handleApplyManualWeather(weather: WeatherInfo): Promise<void> {
+    this.baseWeather = weather;
+    this.selectedForecastDay = 0;
+    this.weatherNotice = '已启用离线自定天气';
+    await WeatherService.getInstance().saveManualOfflineWeather(weather);
+    this.cachedWeatherCities = await WardrobeDatabase.getInstance().getCachedWeatherCityCount();
+    this.closeSheet();
+    this.showToastMessage(`已切换离线天气：${weather.currentTemp}°C ${weather.conditionText}`);
+  }
+
+  private async handleToggleOfflineOnly(enabled: boolean): Promise<void> {
+    this.offlineOnlyMode = enabled;
+    await PreferencesManager.getInstance().setOfflineOnlyMode(enabled);
+    this.showToastMessage(enabled ? '已开启纯离线模式（不发起网络请求）' : '已关闭纯离线模式（允许按需刷新天气）');
+  }
+
+  private async handleChangeThermalPreference(pref: ThermalPreference): Promise<void> {
+    this.thermalPreference = pref;
+    await PreferencesManager.getInstance().setThermalPreference(pref);
+    this.showToastMessage('个人温感偏好已更新，推荐已实时重算');
+  }
+
+  private handleExportOfflineBackup(): void {
+    const json: string = serializeWardrobeBackup(this.items, this.savedOutfits);
+    const savedPath: string = ImageStorageService.getInstance().writeBackupFile(json);
+    if (savedPath.length > 0) {
+      this.showToastMessage(`已备份 ${this.items.length} 件衣物与 ${this.savedOutfits.length} 套搭配到本地沙箱`);
+    } else {
+      this.showToastMessage('当前预览环境无法写入本地文件');
+    }
+  }
+
+  private async handleImportOfflineBackup(): Promise<void> {
+    const json: string = ImageStorageService.getInstance().readBackupFile();
+    if (json.length === 0) {
+      this.showToastMessage('未找到本地备份文件，请先点击「导出本地备份」');
+      return;
+    }
+    const parsed: DeserializedBackup | null = deserializeWardrobeBackup(json);
+    if (parsed === null) {
+      this.showToastMessage('本地备份文件格式异常');
+      return;
+    }
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    for (let i = 0; i < parsed.items.length; i++) {
+      await db.upsertClothingItem(parsed.items[i]);
+    }
+    for (let i = 0; i < parsed.outfits.length; i++) {
+      await db.upsertSavedOutfit(parsed.outfits[i]);
+    }
+    this.items = await db.getAllClothingItems();
+    this.savedOutfits = await db.getAllSavedOutfits();
+    this.showToastMessage(`已恢复 ${parsed.items.length} 件衣物与 ${parsed.outfits.length} 套搭配`);
+  }
+
+  private async handleSeedDemoData(): Promise<void> {
+    const db: WardrobeDatabase = WardrobeDatabase.getInstance();
+    const demoItems: ClothingItem[] = createDemoWardrobeItems();
+    const demoOutfits: SavedOutfit[] = createDemoSavedOutfits(demoItems);
+    for (let i = 0; i < demoItems.length; i++) {
+      await db.upsertClothingItem(demoItems[i]);
+    }
+    for (let i = 0; i < demoOutfits.length; i++) {
+      await db.upsertSavedOutfit(demoOutfits[i]);
+    }
+    this.items = await db.getAllClothingItems();
+    this.savedOutfits = await db.getAllSavedOutfits();
+    this.applyTopRecommendationToBuilder(false);
+    this.showToastMessage('已补充 20 件四季示例衣物与 3 套示范搭配');
+  }
+
+  private switchTab(index: number): void {
+    this.currentTabIndex = index;
+    this.tabsController.changeIndex(index);
+  }
+
+  build() {
+    Column() {
+      if (this.isBooting) {
+        Column({ space: 12 }) {
+          Text('🧥').fontSize(48)
+          Text('暖衣阁 · 正在载入离线衣柜...')
+            .fontSize(15)
+            .fontColor('#6E6A63')
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor('#F6F5F1')
+      } else {
+        Tabs({ barPosition: BarPosition.End, index: this.currentTabIndex, controller: this.tabsController }) {
+          TabContent() {
+            RecommendView({
+              items: this.items,
+              baseWeather: this.baseWeather,
+              selectedDayIndex: this.selectedForecastDay,
+              thermalPreference: this.thermalPreference,
+              offlineOnlyMode: this.offlineOnlyMode,
+              isRefreshingWeather: this.isRefreshingWeather,
+              weatherNotice: this.weatherNotice,
+              onSelectForecastDay: (idx: number) => {
+                this.selectedForecastDay = idx;
+              },
+              onRefreshWeather: () => {
+                this.refreshWeatherData(true);
+              },
+              onOpenCityPicker: () => {
+                this.openSheet(ActiveSheetType.CITY_PICKER);
+              },
+              onOpenOfflineWeather: () => {
+                this.openSheet(ActiveSheetType.OFFLINE_WEATHER);
+              },
+              onApplyToBuilder: (sel: OutfitSelection) => {
+                this.currentSelection = cloneOutfitSelection(sel);
+                this.switchTab(1);
+                this.showToastMessage('已载入搭配台，可继续用选择器替换单品');
+              },
+              onWearOutfit: (sel: OutfitSelection) => {
+                this.handleWearSelection(sel);
+              },
+              onGoAddClothing: () => {
+                this.editingItem = null;
+                this.addInitialCategory = ClothingCategory.TOP;
+                this.openSheet(ActiveSheetType.ADD_EDIT_CLOTHING);
+              }
+            })
+          }
+          .tabBar(this.TabBarItem(0, '☀️', '今日推荐'))
+
+          TabContent() {
+            OutfitBuilderView({
+              items: this.items,
+              selection: this.currentSelection,
+              locks: this.lockState,
+              activeWeather: this.getActiveWeather(),
+              thermalPreference: this.thermalPreference,
+              onSlotChange: (cat: ClothingCategory, id: string) => {
+                this.handleSlotChange(cat, id);
+              },
+              onToggleLock: (cat: ClothingCategory) => {
+                this.handleToggleLock(cat);
+              },
+              onOpenSlotPicker: (cat: ClothingCategory) => {
+                this.pickerCategory = cat;
+                this.openSheet(ActiveSheetType.SLOT_PICKER);
+              },
+              onSmartShuffle: (matchWeather: boolean) => {
+                this.handleSmartShuffle(matchWeather);
+              },
+              onApplyBestRecommend: () => {
+                this.applyTopRecommendationToBuilder(true);
+              },
+              onClearSelection: () => {
+                const cleared = new OutfitSelection();
+                this.currentSelection = cleared;
+                this.showToastMessage('已清空当前搭配');
+              },
+              onSaveOutfit: (name: string, occ: string, notes: string) => {
+                this.handleSaveOutfit(name, occ, notes);
+              },
+              onWearCurrentOutfit: () => {
+                this.handleWearSelection(this.currentSelection);
+              }
+            })
+          }
+          .tabBar(this.TabBarItem(1, '🧩', '搭配台'))
+
+          TabContent() {
+            WardrobeView({
+              items: this.items,
+              onOpenAdd: (cat: ClothingCategory) => {
+                this.editingItem = null;
+                this.addInitialCategory = cat;
+                this.openSheet(ActiveSheetType.ADD_EDIT_CLOTHING);
+              },
+              onOpenEdit: (item: ClothingItem) => {
+                this.editingItem = cloneClothingItem(item);
+                this.addInitialCategory = item.category;
+                this.openSheet(ActiveSheetType.ADD_EDIT_CLOTHING);
+              },
+              onToggleLaundry: (item: ClothingItem) => {
+                this.handleToggleLaundry(item);
+              },
+              onToggleFavorite: (item: ClothingItem) => {
+                this.handleToggleFavorite(item);
+              },
+              onQuickSelectForOutfit: (item: ClothingItem) => {
+                this.handleSlotChange(item.category, item.id);
+                this.switchTab(1);
+                this.showToastMessage(`已将「${item.name}」选入搭配台`);
+              }
+            })
+          }
+          .tabBar(this.TabBarItem(2, '🧥', '我的衣柜'))
+
+          TabContent() {
+            OutfitsAndSettingsView({
+              items: this.items,
+              savedOutfits: this.savedOutfits,
+              offlineOnlyMode: this.offlineOnlyMode,
+              thermalPreference: this.thermalPreference,
+              isRdbPersistent: this.isRdbPersistent,
+              cachedWeatherCities: this.cachedWeatherCities,
+              onLoadOutfitToBuilder: (sel: OutfitSelection) => {
+                this.currentSelection = cloneOutfitSelection(sel);
+                this.switchTab(1);
+                this.showToastMessage('已载入穿搭方案到搭配台');
+              },
+              onWearSavedOutfit: (outfit: SavedOutfit) => {
+                this.handleWearSavedOutfit(outfit);
+              },
+              onDeleteSavedOutfit: (outfitId: string) => {
+                this.handleDeleteSavedOutfit(outfitId);
+              },
+              onToggleOfflineOnly: (enabled: boolean) => {
+                this.handleToggleOfflineOnly(enabled);
+              },
+              onChangeThermalPreference: (pref: ThermalPreference) => {
+                this.handleChangeThermalPreference(pref);
+              },
+              onExportOfflineBackup: () => {
+                this.handleExportOfflineBackup();
+              },
+              onImportOfflineBackup: () => {
+                this.handleImportOfflineBackup();
+              },
+              onSeedDemoData: () => {
+                this.handleSeedDemoData();
+              }
+            })
+          }
+          .tabBar(this.TabBarItem(3, '⚙️', '穿搭与离线'))
+        }
+        .barHeight(60)
+        .barBackgroundColor('#FFFFFF')
+        .scrollable(false)
+        .onChange((index: number) => {
+          this.currentTabIndex = index;
+        })
+        .width('100%')
+        .height('100%')
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#F6F5F1')
+    .bindSheet($$this.showSheet, this.ActiveSheetBuilder(), {
+      height: SheetSize.LARGE,
+      dragBar: true,
+      showClose: false,
+      backgroundColor: '#F6F5F1',
+      onDisappear: () => {
+        if (!this.showSheet) {
+          this.activeSheet = ActiveSheetType.NONE;
+          this.editingItem = null;
+        }
+      }
+    })
+  }
+
+  @Builder
+  TabBarItem(index: number, icon: string, label: string) {
+    Column({ space: 2 }) {
+      Text(icon)
+        .fontSize(20)
+        .opacity(this.currentTabIndex === index ? 1.0 : 0.55)
+      Text(label)
+        .fontSize(11)
+        .fontWeight(this.currentTabIndex === index ? FontWeight.Bold : FontWeight.Normal)
+        .fontColor(this.currentTabIndex === index ? '#C86D51' : '#8C867D')
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  ActiveSheetBuilder() {
+    if (this.activeSheet === ActiveSheetType.ADD_EDIT_CLOTHING) {
+      AddEditClothingSheet({
+        editItem: this.editingItem,
+        initialCategory: this.addInitialCategory,
+        sessionId: this.sheetSessionId,
+        onSave: (item: ClothingItem) => {
+          this.handleSaveClothing(item);
+        },
+        onDelete: (itemId: string) => {
+          this.handleDeleteClothing(itemId);
+        },
+        onCancel: () => {
+          this.closeSheet();
+        }
+      })
+    } else if (this.activeSheet === ActiveSheetType.SLOT_PICKER) {
+      ClothingPickerSheet({
+        category: this.pickerCategory,
+        allItems: this.items,
+        currentSelection: this.currentSelection,
+        weather: this.getActiveWeather(),
+        thermalPreference: this.thermalPreference,
+        sessionId: this.sheetSessionId,
+        onSelect: (itemId: string) => {
+          this.handleSlotChange(this.pickerCategory, itemId);
+          this.closeSheet();
+        },
+        onQuickAdd: (cat: ClothingCategory) => {
+          this.editingItem = null;
+          this.addInitialCategory = cat;
+          this.sheetSessionId += 1;
+          this.activeSheet = ActiveSheetType.ADD_EDIT_CLOTHING;
+        },
+        onClose: () => {
+          this.closeSheet();
+        }
+      })
+    } else if (this.activeSheet === ActiveSheetType.CITY_PICKER) {
+      CityPickerSheet({
+        currentCityName: this.selectedCity.name,
+        offlineOnlyMode: this.offlineOnlyMode,
+        sessionId: this.sheetSessionId,
+        onSelectCity: (city: CityPreset) => {
+          this.handleSelectCity(city);
+        },
+        onDetectGpsCity: () => {
+          this.handleDetectGpsCity();
+        },
+        onClose: () => {
+          this.closeSheet();
+        }
+      })
+    } else if (this.activeSheet === ActiveSheetType.OFFLINE_WEATHER) {
+      OfflineWeatherSheet({
+        currentWeather: this.getActiveWeather(),
+        thermalPreference: this.thermalPreference,
+        sessionId: this.sheetSessionId,
+        onApplyWeather: (w: WeatherInfo) => {
+          this.handleApplyManualWeather(w);
+        },
+        onClose: () => {
+          this.closeSheet();
+        }
+      })
+    }
+  }
+}
